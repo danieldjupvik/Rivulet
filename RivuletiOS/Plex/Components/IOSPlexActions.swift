@@ -22,6 +22,7 @@ struct IOSPlexActions {
     var addToPlaylist: (MediaItem, MediaPlaylist?) -> Void = { _, _ in }
     var open: (MediaItem) -> Void = { _ in }
     var setWatched: (MediaItem, Bool) -> Void = { _, _ in }
+    var removeFromContinueWatching: (MediaItem) -> Void = { _ in }
     var setWatchlisted: (MediaItem, Bool) -> Void = { _, _ in }
     /// Adds a movie or show to Favorites on its server, or removes it.
     var setFavorite: (MediaItem, Bool) -> Void = { _, _ in }
@@ -94,6 +95,9 @@ private struct IOSPlexActionHost: ViewModifier {
                 open: { pushed = $0 },
                 setWatched: { item, watched in
                     run(String(localized: "Couldn't Update")) { try await browse.setWatched(watched, for: item) }
+                },
+                removeFromContinueWatching: { item in
+                    run(String(localized: "Couldn't Update")) { try await browse.removeFromContinueWatching(item) }
                 },
                 setWatchlisted: { item, on in
                     run(String(localized: "Couldn't Update Watchlist")) { try await browse.setWatchlisted(on, item: item) }
@@ -290,8 +294,8 @@ private struct IOSPlexContextMenu: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        // A catalog title (TMDB) is on no server, so it has none of these actions.
-        if item.isMetadataOnly {
+        // A TMDB title's only action is the watchlist: no menu when this profile has none. An album has none.
+        if item.isMusicItem || (item.isMetadataOnly && !browse.supportsWatchlist(item)) {
             content
         } else {
             content.contextMenu {
@@ -321,6 +325,16 @@ struct IOSPlexItemMenu: View {
     private var canPlay: Bool { IOSPlaybackGate.canPlay(item.ref) }
 
     var body: some View {
+        // A catalog title (TMDB) is on no server: the Plex watchlist is all it has.
+        if item.isMetadataOnly {
+            watchlistButton
+        } else {
+            serverItems
+        }
+    }
+
+    @ViewBuilder
+    private var serverItems: some View {
         if showsPlay, canPlay {
             Button(item.isInProgress ? "Resume" : "Play", systemImage: "play.fill") { actions.play(item) }
         }
@@ -340,15 +354,10 @@ struct IOSPlexItemMenu: View {
                 item.countsAsWatched ? "Mark as Unwatched" : "Mark as Watched",
                 systemImage: item.countsAsWatched ? "circle" : "checkmark.circle"
             ) { actions.setWatched(item, !item.countsAsWatched) }
-            // An episode or season stands for its show, whose guid the Plex mapper carries.
-            if showsWatchlist, WatchlistMembership.canAnswer(item), browse.supportsWatchlist(item) {
-                let onList = browse.isOnWatchlist(item)
-                let standsForShow = item.kind == .episode || item.kind == .season
-                Button(
-                    onList ? "Remove from Watchlist" : (standsForShow ? "Add Show to Watchlist" : "Add to Watchlist"),
-                    systemImage: onList ? "minus.circle" : "plus.circle"
-                ) { actions.setWatchlisted(item, !onList) }
+            if browse.canRemoveFromContinueWatching(item) {
+                Button("Remove from Continue Watching", systemImage: "xmark.circle") { actions.removeFromContinueWatching(item) }
             }
+            watchlistButton
             if showsFavorite, FavoritesFeed.canFavorite(item) {
                 let isFavorite = browse.isFavorite(item)
                 Button(
@@ -395,6 +404,19 @@ struct IOSPlexItemMenu: View {
 
 extension IOSPlexItemMenu {
     private var isTitle: Bool { item.kind.plexType != nil }
+
+    /// An episode or season stands for its show, whose guid the Plex mapper carries.
+    @ViewBuilder
+    private var watchlistButton: some View {
+        if showsWatchlist, WatchlistMembership.canAnswer(item), browse.supportsWatchlist(item) {
+            let onList = browse.isOnWatchlist(item)
+            let standsForShow = item.kind == .episode || item.kind == .season
+            Button(
+                onList ? "Remove from Watchlist" : (standsForShow ? "Add Show to Watchlist" : "Add to Watchlist"),
+                systemImage: onList ? "minus.circle" : "plus.circle"
+            ) { actions.setWatchlisted(item, !onList) }
+        }
+    }
 
     @ViewBuilder
     private var downloadItems: some View {
