@@ -60,7 +60,7 @@ struct PlayerRailViewTests {
     }
 
     @Test
-    func paneTimeoutWaitsForPlaybackAndContactAndKeepsDetailsOpen() {
+    func paneTimeoutWaitsForPlaybackAndKeepsDetailsOpen() {
         let vm = UniversalPlayerViewModel(metadata: PlexMetadata(type: "movie"),
                                           serverURL: "http://plex.local", authToken: "t")
         defer { vm.updatePlaybackState(.idle) }
@@ -70,9 +70,6 @@ struct PlayerRailViewTests {
         }
 
         vm.updatePlaybackState(.playing)
-        vm.hasRemoteContact = { true }
-        #expect(vm.paneIdleAction(isDetails: false) == .postpone)
-        vm.hasRemoteContact = { false }
         #expect(vm.paneIdleAction(isDetails: false) == .hideControls)
         #expect(vm.paneIdleAction(isDetails: true) == .keepOpen)
 
@@ -199,18 +196,18 @@ struct PlayerRailViewTests {
     }
 
     enum DescriptionOrigin: CaseIterable {
-        case info, insights, pauseInsights
+        case info, insights, pauseInsights, infoFailure, pauseInsightsFailure
     }
 
     @Test(ExclusiveKeyWindowTrait(), arguments: DescriptionOrigin.allCases)
-    func fullDescriptionTakesFocusAndYieldsToBackOrUpNext(_ origin: DescriptionOrigin) async throws {
+    func fullDescriptionYieldsToBackUpNextOrPlaybackError(_ origin: DescriptionOrigin) async throws {
         var metadata = PlexMetadata(type: "movie")
         metadata.summary = String(repeating: "A long description for the Info pane. ", count: 20)
         let vm = UniversalPlayerViewModel(metadata: metadata, serverURL: "http://plex.local", authToken: "t")
         vm.showControls = false
-        let paused = origin == .pauseInsights
+        let paused = origin == .pauseInsights || origin == .pauseInsightsFailure
         vm.updatePlaybackState(paused ? .paused : .playing)
-        let controller = FocusTestPlayer(rootView: Color.black, viewModel: vm,
+        let controller = FocusTestPlayer(rootView: ErrorFocusFixture(vm: vm), viewModel: vm,
                                          inputCoordinator: PlaybackInputCoordinator())
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previousKeyWindow = scene.keyWindow
@@ -254,7 +251,7 @@ struct PlayerRailViewTests {
 
         defer { (pane as? PlayerRailPanelView)?.dismissPanel() }
         let summary: PlayerSummaryButton
-        if origin != .info {
+        if paused || origin == .insights {
             let insights = try #require((pane as? PauseInsightsView)?.insights
                                         ?? pane.subviews.compactMap { $0 as? InsightsPanelContainerView }.first)
             let person = MediaPerson(id: "fixture", name: "Actor", role: nil, imageURL: nil,
@@ -287,7 +284,17 @@ struct PlayerRailViewTests {
         #expect(vm.controlsOwnRemoteInput)
         #expect(pane.alpha == 1)
 
-        if origin == .insights {
+        if origin == .infoFailure || origin == .pauseInsightsFailure {
+            let hostedView = try #require(controller.children.first?.view)
+            vm.updatePlaybackState(.failed(.loadFailed("Test failure")))
+            try await waitForPlayerCondition { overlay.superview == nil && pane.superview == nil }
+            try await waitForPlayerCondition {
+                guard let focused = focus.focusedItem else { return false }
+                return sequence(first: focused as UIFocusEnvironment) { $0.parentFocusEnvironment }
+                    .contains { $0 === hostedView }
+            }
+            #expect(!vm.isRailPanelOpen)
+        } else if origin == .insights {
             vm.postVideoState = .showingEpisodeSummary
             try await waitForPlayerCondition {
                 guard let upNext = controller.view.subviews.compactMap({ $0 as? PostVideoOverlayView }).first,
@@ -377,6 +384,19 @@ struct PlayerRailViewTests {
         }
         try await waitForPlayerCondition { bar.alpha == 1 }
         #expect(bar.showsClockTimes == false)
+    }
+
+    private struct ErrorFocusFixture: View {
+        @ObservedObject var vm: UniversalPlayerViewModel
+
+        var body: some View {
+            Color.black.overlay {
+                if case .failed(let error) = vm.playbackState {
+                    PlayerErrorOverlay(error: error, iconSystemName: "wifi.exclamationmark",
+                                       iconColor: .white, title: "Playback failed", onRetry: {}, onDismiss: {})
+                }
+            }
+        }
     }
 
     private final class FocusTestPlayer: PlayerContainerViewController {

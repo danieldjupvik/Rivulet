@@ -761,7 +761,7 @@ struct ProviderPlayerDeliveryTests {
         let vm = makePlayer(provider, item: episodeListing, detailItem: episodeDetail)
 
         #expect(vm.infoGenre == nil)
-        #expect(await vm.resolvedInfoGenre() == "Drama")
+        #expect(await vm.resolvedInfoGenre(for: vm.itemGeneration) == "Drama")
         await vm.loadInsightsCast()
         #expect(provider.playbackCalls == ["detail(show)"])
     }
@@ -786,7 +786,7 @@ struct ProviderPlayerDeliveryTests {
         }
 
         if opensInsightsFirst { await vm.loadInsightsCast() }
-        #expect(await vm.resolvedInfoGenre() == "Drama")
+        #expect(await vm.resolvedInfoGenre(for: vm.itemGeneration) == "Drama")
         if !opensInsightsFirst { await vm.loadInsightsCast() }
 
         #expect(vm.insightsCast.map(\.name) == ["Series Lead"])
@@ -794,8 +794,12 @@ struct ProviderPlayerDeliveryTests {
         #expect(fullRequests == ["episode"])
     }
 
-    @Test(arguments: [false, true])
-    func stoppingPlaybackCancelsTheSharedSeriesRequest(loadsCast: Bool) async throws {
+    enum SeriesLoad: CaseIterable {
+        case genre, cast, trivia
+    }
+
+    @Test(arguments: SeriesLoad.allCases)
+    func stoppingPlaybackCancelsTheSharedSeriesRequest(_ load: SeriesLoad) async throws {
         let provider = StubMediaProvider(id: "jellyfin:srv", kind: .jellyfin)
         let gate = PlayerResultGate<Void>()
         let cancellation = PlayerResultGate<Bool>()
@@ -807,11 +811,16 @@ struct ProviderPlayerDeliveryTests {
             return show
         }
         let vm = makePlayer(provider, item: episode("e1", number: 1))
+        let initialTrivia = try #require(ScrubStatesProbe.fixtureTrivia)
+        if load == .trivia { vm.debugSetInsightsTrivia(initialTrivia) }
         let pending = Task {
-            if loadsCast {
+            switch load {
+            case .cast:
                 await vm.loadInsightsCast()
-            } else {
-                #expect(await vm.resolvedInfoGenre() == nil)
+            case .genre:
+                #expect(await vm.resolvedInfoGenre(for: vm.itemGeneration) == nil)
+            case .trivia:
+                await vm.loadInsightsTrivia()
             }
         }
         try await gate.waitUntilRequested()
@@ -821,6 +830,7 @@ struct ProviderPlayerDeliveryTests {
         await pending.value
         #expect(await cancellation.wait())
         #expect(provider.playbackCalls.filter { $0 == "detail(show)" }.count == 1)
+        if load == .trivia { #expect(vm.insightsTrivia?.id == initialTrivia.id) }
     }
 
     enum SubtitleSearchNavigation: CaseIterable {
@@ -853,13 +863,16 @@ struct ProviderPlayerDeliveryTests {
         case .stayOnMenu:
             break
         case .changeEpisode:
+            let previousGeneration = vm.itemGeneration
             let next = episode("e2", number: 2)
             provider.childrenByParent["season"] = [current, next]
-            provider.detailResult = detail(next)
+            provider.detailResult = detail(next, genres: ["Drama"])
             provider.streamResult = StreamInfo(source: source, playSessionID: nil, trackInfoAvailable: true)
             await vm.loadUpNextEpisodes()
             await vm.playEpisode(ProviderPlaybackMetadata.listing(item: next))
             try #require(vm.metadata.ratingKey == "e2")
+            #expect(await vm.resolvedInfoGenre(for: vm.itemGeneration) == "Drama")
+            #expect(await vm.resolvedInfoGenre(for: previousGeneration) == nil)
         case .closeMenu:
             panel.dismissPanel()
         case .openStyle, .returnFromStyle:
@@ -869,10 +882,6 @@ struct ProviderPlayerDeliveryTests {
             try #require(row.isDescendant(of: panel) == false)
             if navigation == .returnFromStyle {
                 try #require(panel.contentHandlesMenuPress())
-                let rebuiltRow = try #require(rows(in: panel).first { $0.row.title == String(localized: "Searching…") })
-                #expect(rebuiltRow !== row)
-                #expect(controller.searchSubtitles(from: rebuiltRow) == nil)
-                #expect(!pending.isCancelled)
             }
         }
 
@@ -880,18 +889,16 @@ struct ProviderPlayerDeliveryTests {
                                           isHearingImpaired: false, isForced: false)
         gate.resolve([result])
         await pending.value
-        if navigation != .stayOnMenu {
-            #expect(!rows(in: controller.view).contains { $0.row.title == result.displayTitle })
-        }
+        #expect(rows(in: controller.view).contains { $0.row.title == result.displayTitle } == (navigation == .stayOnMenu))
         if navigation == .openStyle {
             try #require(panel.contentHandlesMenuPress())
         }
         if navigation == .openStyle || navigation == .returnFromStyle {
-            let viewResults = try #require(rows(in: panel).first { $0.row.title == String(localized: "View Search Results") })
-            viewResults.onTap?()
-        }
-        if navigation != .closeMenu && navigation != .changeEpisode {
-            #expect(rows(in: controller.view).contains { $0.row.title == result.displayTitle })
+            let retryRow = try #require(rows(in: panel).first { $0.row.title == searchTitle })
+            provider.subtitleSearchHandler = { _, _ in [] }
+            let retry = try #require(controller.searchSubtitles(from: retryRow))
+            await retry.value
+            #expect(rows(in: controller.view).contains { $0.row.title == String(localized: "No Subtitles Found") })
         }
     }
 

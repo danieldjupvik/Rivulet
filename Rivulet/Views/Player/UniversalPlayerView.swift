@@ -920,7 +920,7 @@ struct UniversalPlayerView: View {
 /// Player error overlay with explicit default focus. The highlight reads its own
 /// `@FocusState`, since `AppStoreButtonStyle`'s does not track focus inside `makeBody`.
 @MainActor
-private struct PlayerErrorOverlay: View {
+struct PlayerErrorOverlay: View {
     let error: PlayerError
     let iconSystemName: String
     let iconColor: Color

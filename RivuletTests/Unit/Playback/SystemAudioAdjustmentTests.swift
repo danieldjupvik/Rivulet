@@ -82,24 +82,26 @@ struct SystemVideoZoomTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let key = "AVKitTapToZoomEnabled"
+        let notificationCenter = NotificationCenter()
 
         defaults.set(false, forKey: key)
-        let recognizer = SystemVideoZoomGestureRecognizer(target: nil, action: nil, suiteName: suite)
+        let recognizer = SystemVideoZoomGestureRecognizer(target: nil, action: nil, suiteName: suite,
+                                                          notificationCenter: notificationCenter)
         #expect(!recognizer.isEnabled)
         #expect(recognizer.numberOfTapsRequired == 2)
         #expect(recognizer.allowedPressTypes.isEmpty)
         #expect(recognizer.allowedTouchTypes == [NSNumber(value: UITouch.TouchType.indirect.rawValue)])
 
         defaults.set(true, forKey: key)
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        notificationCenter.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         #expect(recognizer.isEnabled)
 
         defaults.set(false, forKey: key)
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        notificationCenter.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         #expect(!recognizer.isEnabled)
 
         defaults.removeObject(forKey: key)
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        notificationCenter.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         #expect(recognizer.isEnabled)
     }
 }

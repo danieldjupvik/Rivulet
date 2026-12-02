@@ -88,12 +88,9 @@ struct PlayerInfoCardLayoutTests {
     }
 
     @Test(arguments: [false, true])
-    func playbackInfoAndInsightsShareFullPlexMetadata(firstRequestFails: Bool) async throws {
-        var listing = PlexMetadata(ratingKey: "movie", type: "movie", title: "Movie")
-        listing.rating = 6
+    func infoShowsTheScoreFromPlaybackMetadata(firstRequestFails: Bool) async throws {
+        let listing = PlexMetadata(ratingKey: "movie", type: "movie", title: "Movie")
         var detail = listing
-        detail.rating = nil
-        detail.summary = "Full metadata summary"
         detail.Rating = [PlexRatingEntry(image: "rottentomatoes://image.rating.ripe", value: 9, type: "critic")]
         detail.Role = [PlexRole(tag: "Lead Actor")]
         let vm = UniversalPlayerViewModel(metadata: listing, serverURL: "http://plex.local", authToken: "t")
@@ -103,49 +100,20 @@ struct PlayerInfoCardLayoutTests {
             if firstRequestFails, requests.count == 1 { throw URLError(.timedOut) }
             return detail
         }
-        #expect(vm.needsInfoReviewRating)
-        #expect(requests.isEmpty)
+
         await vm.loadPlexPlaybackMetadata()
-        #expect(requests == ["movie"])
-        #expect(vm.metadata.summary == (firstRequestFails ? nil : detail.summary))
         let card = PlayerInfoCardView(content: .init(
             title: "Movie", summary: nil, genre: nil, runtime: nil, badges: ["HD"],
-            layout: .adaptiveArtwork, reviewRating: vm.infoReviewRating),
-            loadRating: { try await vm.resolvedInfoReviewRating() })
+            layout: .adaptiveArtwork, reviewRating: vm.infoReviewRating))
         let metadata = try #require(card.subviews.compactMap { $0 as? UIStackView }.first)
-        func scoreText() -> String? {
-            (metadata.arrangedSubviews.dropFirst().first as? UIStackView)?
-                .arrangedSubviews.compactMap { ($0 as? UILabel)?.text }.last
-        }
+        let score = (metadata.arrangedSubviews.dropFirst().first as? UIStackView)?
+            .arrangedSubviews.compactMap { ($0 as? UILabel)?.text }.last
+        #expect(score == (firstRequestFails ? nil : "90%"))
+        #expect(requests == ["movie"])
 
-        #expect(scoreText() == vm.infoReviewRating?.badgeText)
-        try await waitForPlayerCondition { scoreText() == "90%" }
-        #expect(try await vm.resolvedInfoReviewRating()?.value == 9)
         await vm.loadInsightsCast()
         #expect(vm.insightsCast.map(\.name) == ["Lead Actor"])
         #expect(requests == (firstRequestFails ? ["movie", "movie"] : ["movie"]))
-    }
-
-    @Test
-    func stoppingPlaybackDiscardsThePendingInfoRating() async throws {
-        var listing = PlexMetadata(ratingKey: "movie", type: "movie")
-        listing.rating = 6
-        var finishLoad: CheckedContinuation<PlexMetadata, Never>?
-        let noRating = PlexMetadata(ratingKey: "movie", type: "movie")
-        defer { finishLoad?.resume(returning: noRating) }
-        let vm = UniversalPlayerViewModel(metadata: listing, serverURL: "http://plex.local", authToken: "t")
-        vm.plexMetadataFetch = { _, _, _ in
-            await withCheckedContinuation { finishLoad = $0 }
-        }
-        let pending = Task { try await vm.resolvedInfoReviewRating() }
-        try await waitForPlayerCondition { finishLoad != nil }
-
-        vm.stopPlayback()
-        let continuation = try #require(finishLoad)
-        finishLoad = nil
-        continuation.resume(returning: noRating)
-
-        await #expect(throws: CancellationError.self) { try await pending.value }
     }
 
     @Test

@@ -94,10 +94,8 @@ final class PlayerInfoCardView: UIView {
         equalTo: posterView.trailingAnchor, constant: Metrics.artworkTextGap)
     private var posterTask: Task<Void, Never>?
     private var genreTask: Task<Void, Never>?
-    private var ratingTask: Task<Void, Never>?
 
     init(content: Content, loadGenre: (@MainActor () async -> String?)? = nil,
-         loadRating: (@MainActor () async throws -> MediaRating?)? = nil,
          loadArtwork: @escaping (URL) async -> UIImage? = { url in
         await ImageCacheManager.shared.image(for: url)
     }) {
@@ -148,24 +146,8 @@ final class PlayerInfoCardView: UIView {
         metadataLabel.textColor = .white
         meta.addArrangedSubview(metadataLabel)
         meta.setCustomSpacing(15, after: metadataLabel)
-        let initialRating = content.reviewRating
-        let score = initialRating.map { MediaDetailChromeView.scoreView($0, alpha: 1) }
-        if let score { meta.addArrangedSubview(score) }
-        if let loadRating {
-            ratingTask = Task { [weak meta, weak score] in
-                guard !Task.isCancelled else { return }
-                let rating: MediaRating?
-                do {
-                    rating = try await loadRating()
-                } catch {
-                    return
-                }
-                guard !Task.isCancelled, let meta, rating != initialRating else { return }
-                score?.removeFromSuperview()
-                if let rating {
-                    meta.insertArrangedSubview(MediaDetailChromeView.scoreView(rating, alpha: 1), at: 1)
-                }
-            }
+        if let rating = content.reviewRating {
+            meta.addArrangedSubview(MediaDetailChromeView.scoreView(rating, alpha: 1))
         }
         for badge in content.badges {
             meta.addArrangedSubview(PlayerInfoBadgeView(text: badge, filled: MediaSource.filledBadges.contains(badge)))
@@ -257,14 +239,11 @@ final class PlayerInfoCardView: UIView {
     deinit {
         posterTask?.cancel()
         genreTask?.cancel()
-        ratingTask?.cancel()
     }
 
     func cancelMetadataLoads() {
         genreTask?.cancel()
         genreTask = nil
-        ratingTask?.cancel()
-        ratingTask = nil
     }
 
     private func setArtwork(_ image: UIImage?) {

@@ -316,7 +316,6 @@ final class CardTrackListView: UIView, RailPanelMenuHandling {
         }
         for config in actions {
             let button = CardTrackRowButton(row: Row(title: config.title, subtitle: nil, trackId: nil, isSelected: false))
-            config.button = button
             button.onTap = { [weak button] in
                 guard let button else { return }
                 config.run(button)
@@ -682,17 +681,9 @@ extension CardChoiceConfig {
 
 // MARK: - CardActionConfig
 
-final class CardActionConfig {
-    var title: String {
-        didSet { button?.setTitle(title) }
-    }
+struct CardActionConfig {
+    let title: String
     let run: (CardTrackRowButton) -> Void
-    fileprivate weak var button: CardTrackRowButton?
-
-    init(title: String, run: @escaping (CardTrackRowButton) -> Void) {
-        self.title = title
-        self.run = run
-    }
 }
 
 // MARK: - CardToggleConfig

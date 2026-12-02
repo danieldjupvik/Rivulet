@@ -48,17 +48,7 @@ class PlayerContainerViewController: UIViewController {
     /// The open subtitle menu, and the speech model's download shown on its generated row.
     private weak var subtitleList: CardTrackListView?
     private var generatedSubtitleProgress: AnyCancellable?
-    private enum SubtitleSearchPhase {
-        case searching(Task<Void, Never>)
-        case completed([SubtitleSearchResult]?)
-
-        func cancel() {
-            if case let .searching(task) = self { task.cancel() }
-        }
-    }
-
-    private var subtitleSearch: (generation: Int, phase: SubtitleSearchPhase)?
-    private weak var subtitleSearchAction: CardActionConfig?
+    private var subtitleSearch: (generation: Int, task: Task<Void, Never>)?
     private var settingsMenuSwipeBinding: DirectionalInputBinding?
     private var settingsMenuSwitchOffset: CGFloat?
     private var lastSettingsMenuSwitchGesture: Int?
@@ -84,7 +74,6 @@ class PlayerContainerViewController: UIViewController {
     /// read when the rail's Insights panel is presented (P2a).
     private var insightsTriviaCache: TitleTrivia?
     private var suppressedTriviaIDsCache: Set<String> = []
-    private let remoteContactObserver = RemoteContactGestureRecognizer()
 
     /// Opaque black plate that covers the whole player while it fades out on
     /// exit. Created lazily on the first exit and never removed, since the
@@ -170,11 +159,6 @@ class PlayerContainerViewController: UIViewController {
         // Created here so it exists before any chrome binding runs; restacked
         // just below the rail once the chrome is built (see below).
         remoteInput.install(in: view, above: hostingController?.view, catchSwipesOutsideAnchor: true)
-        remoteContactObserver.isEnabled = false
-        view.addGestureRecognizer(remoteContactObserver)
-        viewModel?.hasRemoteContact = { [weak remoteContactObserver] in
-            UIApplication.shared.applicationState == .active && remoteContactObserver?.hasReliableContact == true
-        }
 
         // Captions sit directly above the video and BELOW every chrome layer
         // added afterwards, so the rail can never be drawn behind them. A plain
@@ -353,7 +337,6 @@ class PlayerContainerViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        remoteContactObserver.isEnabled = true
         restartPaneIdleTimer()
         // Fallback press target for when NOTHING holds focus. Presses go to
         // the focused view and bubble up the responder chain; the first
@@ -370,6 +353,9 @@ class PlayerContainerViewController: UIViewController {
     /// prefers the rail (its own preferred-focus handles which button
     /// lands, remembering the last-focused control).
     override var preferredFocusEnvironments: [UIFocusEnvironment] {
+        if viewModel?.playbackState.isFailed == true, let hostingController {
+            return [hostingController]
+        }
         // Post-video owns the screen while it is up, so it owns focus. Without
         // this the engine kept resolving into the chrome (or nowhere) and the
         // page rendered with no button focused.
@@ -382,10 +368,6 @@ class PlayerContainerViewController: UIViewController {
             // A pane leaves focus on its pill, as AVKit's tabs do; Down enters it.
             if panel.isPane, let rail { return [rail] }
             return [panel]
-        }
-        // The SwiftUI error overlay (its own default focus picks the button).
-        if viewModel?.playbackState.isFailed == true, let hostingController {
-            return [hostingController]
         }
         // Chrome hidden + a skip marker up: the pill is the lone affordance, so
         // it owns focus and a single Select jumps forward. (Ownership is false
@@ -499,7 +481,7 @@ class PlayerContainerViewController: UIViewController {
     }
 
     deinit {
-        subtitleSearch?.phase.cancel()
+        subtitleSearch?.task.cancel()
         // A running UIViewPropertyAnimator aborts on release, so stop it first.
         if let animator = exitFadeAnimator, animator.state != .inactive {
             animator.stopAnimation(true)
@@ -509,8 +491,6 @@ class PlayerContainerViewController: UIViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         cancelSubtitleSearch()
-        remoteContactObserver.isEnabled = false
-        remoteContactObserver.clearContact()
         paneIdleTimer?.invalidate()
         paneIdleTimer = nil
         progressBar?.stopScrubPreviewExit()
@@ -615,17 +595,19 @@ class PlayerContainerViewController: UIViewController {
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self, weak vm] generation in
-                if let search = self?.subtitleSearch, search.generation < generation {
-                    self?.cancelSubtitleSearch()
+                guard let self else { return }
+                if let search = self.subtitleSearch, search.generation < generation {
+                    self.cancelSubtitleSearch()
                 }
-                self?.paneTabArrivalGesture = nil
-                self?.paneExitGesture = nil
-                self?.toolboxTimelineArrivalGesture = nil
-                self?.rail?.rememberPaneEntry(nil)
-                self?.progressBar?.resetFilmstrip()
-                if let vm { self?.applyRailMetadata(vm: vm) }
-                // An open Playlist pane marks the old position; it rebuilds on the next open.
-                if vm?.playQueue != nil, self?.openPaneTab == .upNext { self?.activeRailPanel?.dismissPanel() }
+                self.paneTabArrivalGesture = nil
+                self.paneExitGesture = nil
+                self.toolboxTimelineArrivalGesture = nil
+                self.rail?.rememberPaneEntry(nil)
+                self.progressBar?.resetFilmstrip()
+                if let vm { self.applyRailMetadata(vm: vm) }
+                if self.openPaneTab == .details || (self.openPaneTab == .upNext && vm?.playQueue != nil) {
+                    self.activeRailPanel?.dismissPanel()
+                }
             }
             .store(in: &cancellables)
 
@@ -950,9 +932,7 @@ class PlayerContainerViewController: UIViewController {
                     list?.updateTrack(UniversalPlayerViewModel.generatedSubtitleId,
                                       subtitle: UniversalPlayerViewModel.generatedSubtitleStatus)
                 }
-            if self.presentRailPanel(content: list, width: CardTrackListView.menuWidth, from: rail.subtitlesButton) {
-                self.subtitleSearchAction = searchAction
-            }
+            self.presentRailPanel(content: list, width: CardTrackListView.menuWidth, from: rail.subtitlesButton)
         }
         rail.onSubtitlesHold = { [weak self] in
             guard let self, let vm = self.viewModel else { return }
@@ -1177,9 +1157,8 @@ class PlayerContainerViewController: UIViewController {
     // MARK: - Subtitle search
 
     private func cancelSubtitleSearch() {
-        subtitleSearch?.phase.cancel()
+        subtitleSearch?.task.cancel()
         subtitleSearch = nil
-        subtitleSearchAction?.title = String(localized: "Search for Subtitles")
     }
 
     @discardableResult
@@ -1187,26 +1166,20 @@ class PlayerContainerViewController: UIViewController {
         guard let vm = viewModel, let origin = activeRailPanel, origin.isUserInteractionEnabled,
               row.isDescendant(of: origin) else { return nil }
         let generation = vm.itemGeneration
-        if let search = subtitleSearch, search.generation == generation {
-            if case let .completed(results) = search.phase {
-                presentSubtitleSearchResults(results, generation: generation)
-            }
-            return nil
-        }
+        guard subtitleSearch?.generation != generation else { return nil }
         cancelSubtitleSearch()
-        subtitleSearchAction?.title = String(localized: "Searching…")
+        row.setTitle(String(localized: "Searching…"))
         let task = Task { [weak self, weak vm, weak origin, weak row] in
             guard !Task.isCancelled else { return }
             let results = try? await vm?.searchSubtitles()
-            guard let self, !Task.isCancelled, vm?.itemGeneration == generation,
-                  let origin, self.activeRailPanel === origin, origin.isUserInteractionEnabled else { return }
-            self.subtitleSearch = (generation, .completed(results))
-            self.subtitleSearchAction?.title = String(localized: "View Search Results")
-            if let row, row.isDescendant(of: origin) {
-                self.presentSubtitleSearchResults(results, generation: generation)
-            }
+            guard let self, !Task.isCancelled else { return }
+            self.subtitleSearch = nil
+            guard vm?.itemGeneration == generation, let origin, self.activeRailPanel === origin,
+                  origin.isUserInteractionEnabled, let row, row.isDescendant(of: origin) else { return }
+            row.setTitle(String(localized: "Search for Subtitles"))
+            self.presentSubtitleSearchResults(results, generation: generation)
         }
-        subtitleSearch = (generation, .searching(task))
+        subtitleSearch = (generation, task)
         return task
     }
 
@@ -1247,7 +1220,7 @@ class PlayerContainerViewController: UIViewController {
     }
 
     private func presentDescription(_ text: String, returningTo source: UIView) {
-        guard let vm = viewModel, descriptionOverlay == nil else { return }
+        guard let vm = viewModel, !vm.playbackState.isFailed, descriptionOverlay == nil else { return }
         let overlay = PlayerDescriptionOverlayView(text: text, glassEffect: makeVODCardGlassEffect())
         overlay.frame = view.bounds
         overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -1266,15 +1239,17 @@ class PlayerContainerViewController: UIViewController {
         updateFocusIfNeeded()
     }
 
-    private func dismissDescription() {
+    private func dismissDescription(animated: Bool = true) {
         guard let overlay = descriptionOverlay else { return }
         descriptionOverlay = nil
         activeRailPanel?.descriptionFocusOverlay = nil
         viewModel?.isRailPanelOpen = activeRailPanel != nil
         overlay.isUserInteractionEnabled = false
         overlay.accessibilityViewIsModal = false
-        overlay.fadeOut { [weak overlay] in
-            overlay?.removeFromSuperview()
+        if animated {
+            overlay.fadeOut { [weak overlay] in overlay?.removeFromSuperview() }
+        } else {
+            overlay.removeFromSuperview()
         }
         setNeedsFocusUpdate()
         updateFocusIfNeeded()
@@ -1375,6 +1350,7 @@ class PlayerContainerViewController: UIViewController {
     private func paneContent(_ tab: PaneTab, vm: UniversalPlayerViewModel) -> (view: UIView, cardWidth: CGFloat?)? {
         switch tab {
         case .info:
+            let generation = vm.itemGeneration
             let meta = vm.metadata
             let summary = meta.summary
             var badges: [String] = []
@@ -1405,10 +1381,7 @@ class PlayerContainerViewController: UIViewController {
                 episodeLabel: episodeLabel,
                 ageRating: meta.displayContentRating,
                 reviewRating: vm.infoReviewRating), loadGenre: meta.type == "episode" ? { [weak vm] in
-                    await vm?.resolvedInfoGenre()
-                } : nil, loadRating: vm.needsInfoReviewRating ? { [weak vm] in
-                    guard let vm else { throw CancellationError() }
-                    return try await vm.resolvedInfoReviewRating()
+                    await vm?.resolvedInfoGenre(for: generation)
                 } : nil)
             card.onFromBeginning = { [weak self, weak vm] in
                 self?.activeRailPanel?.dismissPanel()
@@ -1718,13 +1691,20 @@ class PlayerContainerViewController: UIViewController {
     /// over one view. Runs on every clock tick; the change guards keep that free.
     private func applyChromeVisibility() {
         guard let vm = viewModel else { return }
+        let failed = vm.playbackState.isFailed
+        if failed, !contentAnchor.isHidden {
+            remoteInput.cancelPendingPress()
+            scheduleErrorOverlayHandoff()
+            return
+        }
+        if failed { dismissDescription(animated: false) }
         let ambient = vm.pausePresentation != .frame
         let ambientChanged = ambient != lastAmbient
         lastAmbient = ambient
         let isLoading = vm.playbackState == .loading || vm.playbackState == .idle
         // The Up Next card sits over the video alone.
-        let chromeVisible = (vm.showControls || vm.isScrubbing || vm.showsSkipBar)
-            && !ambient && vm.postVideoState == .hidden
+        let canShowVideoChrome = !failed && !ambient && vm.postVideoState == .hidden
+        let chromeVisible = canShowVideoChrome && (vm.showControls || vm.isScrubbing || vm.showsSkipBar)
         // A skip with the controls hidden shows the bar alone, as AVKit does.
         let railVisible = chromeVisible && vm.showControls && !vm.isScrubbing
         if !chromeVisible {
@@ -1751,26 +1731,17 @@ class PlayerContainerViewController: UIViewController {
         // AVKit's info pane takes the bar's place while it is open.
         let paneOpen = activeRailPanel.map { $0.isPane && $0.window != nil } ?? false
         let timelineVisible = chromeVisible && !paneOpen
-        scrubberProxy?.isFocusEnabled = !paneOpen
+        scrubberProxy?.isFocusEnabled = !failed && !paneOpen
             && ((railVisible && !isLoading) || (proxyHasFocus && !isLoading && !ambient))
 
         // The content anchor holds focus whenever nothing else should. In the
         // error state it is hidden so it cannot occlude the error buttons.
-        let failed = vm.playbackState.isFailed
-        let anchorEnabled = vm.postVideoState == .hidden
-            && !failed
-            && pauseInsights == nil
-            && !vm.controlsFocusActive
-            && !vm.skipPillOwnsFocus
         // Requested after the alpha writes below: the pill and rail accept focus
         // only once their model alpha is 1.
         var anchorNeedsFocusUpdate = false
-        if failed {
-            // Handed off one beat later, once SwiftUI has mounted the overlay
-            // (see `handOffFocusToErrorOverlay`); until then the anchor keeps
-            // focus, so the request is made from an environment that holds it.
-            scheduleErrorOverlayHandoff()
-        } else {
+        if !failed {
+            let anchorEnabled = vm.postVideoState == .hidden && pauseInsights == nil
+                && !vm.controlsFocusActive && !vm.skipPillOwnsFocus
             anchorNeedsFocusUpdate = (contentAnchor.isFocused && !anchorEnabled)
                 || contentAnchor.isHidden
             contentAnchor.isFocusEnabled = anchorEnabled
@@ -1784,7 +1755,7 @@ class PlayerContainerViewController: UIViewController {
 
         // The skip pill: over the video while the controls are hidden (unless Menu
         // dismissed it), in the rail's tool row while they are up (#556).
-        let skipAvailable = vm.showsSkipPill && !isLoading && !ambient && vm.postVideoState == .hidden
+        let skipAvailable = canShowVideoChrome && !isLoading && vm.showsSkipPill
         let pillInRail = skipAvailable && railVisible && !paneOpen
         let skipVisible = pillInRail || (skipAvailable && !chromeVisible && !vm.skipPillDismissed)
         let pillHomeChanged = pillInRail == (rail?.skipPillSlot.isHidden ?? !pillInRail)
@@ -1807,7 +1778,7 @@ class PlayerContainerViewController: UIViewController {
             (rail, railAlpha),
             (skipPill, skipVisible ? 1 : 0),
             // The pause screen covers the frame the captions belong to (#428).
-            (captionOverlay, ambient ? 0 : 1),
+            (captionOverlay, ambient || failed ? 0 : 1),
         ]
         let targetsChanged = targets.contains(where: { view, alpha in
             view.map { abs($0.alpha - alpha) > 0.01 } == true
@@ -1859,9 +1830,10 @@ class PlayerContainerViewController: UIViewController {
     /// a stop) returns `pausePresentation` to `.frame`, which lands here.
     private func applyPauseScreen() {
         guard let vm = viewModel, let pauseScreen else { return }
+        if vm.playbackState.isFailed, !contentAnchor.isHidden { return }
         let tier: PauseScreenView.Tier
         // The Up Next page owns the screen; the pause screen would draw under its card.
-        switch vm.postVideoState == .hidden ? vm.pausePresentation : .frame {
+        switch vm.postVideoState == .hidden && !vm.playbackState.isFailed ? vm.pausePresentation : .frame {
         case .frame:
             closePauseInsights()
             pauseScreen.hide()
@@ -1948,17 +1920,15 @@ class PlayerContainerViewController: UIViewController {
         }
     }
 
-    /// Hide the anchor and move focus into the SwiftUI hierarchy, where the
-    /// error overlay's default focus picks its button. Done while the anchor
-    /// still holds focus, because a request from an environment that does not
-    /// contain focus is ignored, and SwiftUI's own claim cannot pull focus out
-    /// of a UIKit view outside its hosting view.
+    /// Request focus while the outgoing control still holds it, then uncover the error buttons.
     private func handOffFocusToErrorOverlay() {
         errorOverlayHandoffPending = false
         guard viewModel?.playbackState.isFailed == true else { return }
+        setNeedsFocusUpdate()
         contentAnchor.isFocusEnabled = false
         contentAnchor.isHidden = true
-        setNeedsFocusUpdate()
+        applyChromeVisibility()
+        applyPauseScreen()
         updateFocusIfNeeded()
     }
 

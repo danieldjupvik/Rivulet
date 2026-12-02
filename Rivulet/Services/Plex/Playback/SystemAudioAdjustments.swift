@@ -175,15 +175,16 @@ private extension UserDefaults {
 final class SystemVideoZoomGestureRecognizer: UITapGestureRecognizer {
     private let suiteName: String
 
-    init(target: Any?, action: Selector?, suiteName: String = "com.apple.avkit") {
+    init(target: Any?, action: Selector?, suiteName: String = "com.apple.avkit",
+         notificationCenter: NotificationCenter = .default) {
         self.suiteName = suiteName
         super.init(target: target, action: action)
         numberOfTapsRequired = 2
         allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
         allowedPressTypes = []
         refreshPreference()
-        NotificationCenter.default.addObserver(self, selector: #selector(applicationDidBecomeActive(_:)),
-                                               name: UIApplication.didBecomeActiveNotification, object: nil)
+        notificationCenter.addObserver(self, selector: #selector(applicationDidBecomeActive(_:)),
+                                       name: UIApplication.didBecomeActiveNotification, object: nil)
     }
 
     @objc private func applicationDidBecomeActive(_ notification: Notification) {
