@@ -15,6 +15,8 @@ struct IOSAccountView: View {
     @State private var appIcon = AppIcon.current
     /// Bumped when the sheet shows again, so the server rows re-read their stored accounts.
     @State private var serverRevision = 0
+    @State private var yearInReview: YearInReviewSession?
+    @AppStorage(EasterEggs.key) private var easterEggs = true
 
     var body: some View {
         NavigationStack {
@@ -49,6 +51,11 @@ struct IOSAccountView: View {
                         IOSPlaybackSettingsView()
                     } label: {
                         Label("Playback", systemImage: "play.rectangle")
+                    }
+                    NavigationLink {
+                        IOSMusicSettingsView()
+                    } label: {
+                        Label("Music", systemImage: "music.note")
                     }
                     NavigationLink {
                         IOSPhotoSettingsView()
@@ -93,6 +100,10 @@ struct IOSAccountView: View {
                 Section("About") {
                     LabeledContent("Version", value: IOSChangelog.currentVersion)
                     NavigationLink("Changelog") { IOSChangelogView() }
+                    // Home's Year in Review, also after it was removed from Home.
+                    if easterEggs, let latest = YearInReviewStore.latest {
+                        Button("Year in Review") { yearInReview = latest }
+                    }
                     NavigationLink("Licenses") { IOSLicensesView() }
                     NavigationLink("Leave a Tip") { IOSTipJarView() }
                 }
@@ -125,6 +136,9 @@ struct IOSAccountView: View {
             }
         }
         .sheet(isPresented: $showingSignIn) { IOSPlexConnectionSheet().iosSessionObjects(plex) }
+        .fullScreenCover(item: $yearInReview) { session in
+            YearInReviewPages(session: session) { IOSPlexImage(url: $0) }
+        }
     }
 
     @ViewBuilder

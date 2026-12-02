@@ -11,20 +11,18 @@ struct PlayerRailViewTests {
     @Test
     func toolboxNavigationSkipsUnavailableCardsAndStopsAtTheEnds() {
         let rail = PlayerRailView()
-        rail.qualityButton.superview?.semanticContentAttribute = .forceLeftToRight
-        rail.setSpeedAvailable(true)
-        rail.setFilterAvailable(false)
-        rail.setQualityAvailable(true)
+        rail.audioButton.superview?.semanticContentAttribute = .forceLeftToRight
+        rail.setFilterAvailable(true)
         rail.setWatchTogetherAvailable(true)
 
-        #expect(rail.settingsMenuNeighbor(of: rail.speedButton, movingRight: true) === rail.qualityButton)
-        #expect(rail.settingsMenuNeighbor(of: rail.qualityButton, movingRight: true) === rail.watchTogetherButton)
-        #expect(rail.settingsMenuNeighbor(of: rail.watchTogetherButton, movingRight: false) === rail.qualityButton)
+        #expect(rail.settingsMenuNeighbor(of: rail.audioButton, movingRight: true) === rail.filterButton)
+        #expect(rail.settingsMenuNeighbor(of: rail.filterButton, movingRight: true) === rail.watchTogetherButton)
+        rail.setFilterAvailable(false)
+        #expect(rail.settingsMenuNeighbor(of: rail.watchTogetherButton, movingRight: false) === rail.audioButton)
         #expect(rail.settingsMenuNeighbor(of: rail.watchTogetherButton, movingRight: true) == nil)
 
         rail.setWatchTogetherAvailable(false)
-        #expect(rail.settingsMenuNeighbor(of: rail.qualityButton, movingRight: true) == nil)
-        #expect(rail.settingsMenuNeighbor(of: rail.qualityButton, movingRight: false) === rail.speedButton)
+        #expect(rail.settingsMenuNeighbor(of: rail.audioButton, movingRight: true) == nil)
     }
 
     @Test

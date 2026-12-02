@@ -509,6 +509,207 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         subtitleHeightUnits = SubtitleAdjustments.heightUnits
     }
 
+    // MARK: - Picture Position
+
+    /// Where a letterboxed picture sits (Settings > Playback, and the player's menu).
+    @Published private(set) var picturePosition = PicturePosition.current
+    /// The playing item's black bars, measured from stills while the picture is
+    /// moved off centre. nil until measured, and when the frame has none.
+    @Published private(set) var letterbox: LetterboxReading?
+    private var letterboxTask: Task<Void, Never>?
+    /// The adjustment kept for the position in use, in stepper steps (positive is up).
+    @Published private(set) var pictureNudge = PictureNudge.steps(for: PicturePosition.current)
+    /// The position was changed from the player's controls on this item, so a slow
+    /// measurement says it is running. One started by the saved setting stays quiet.
+    private var announcesLetterboxScan = false
+    /// Moves the video surface for Picture Position. The player's container drives it,
+    /// in the same animation as the captions.
+    let videoSurfaceMover = VideoSurfaceMover()
+
+    /// Sets the position for this and every later title.
+    func setPicturePosition(_ position: PicturePosition) {
+        PicturePosition.current = position
+        picturePosition = position
+        loadPictureNudge()
+        announcesLetterboxScan = true
+        if position == .center {
+            // Nothing is moved, so nothing is measured. A reading borrowed from the
+            // season goes too, or coming back would take it for the episode's own.
+            letterboxTask?.cancel()
+            letterboxTask = nil
+            letterbox = nil
+        } else {
+            measureLetterboxIfNeeded()
+        }
+    }
+
+    /// The layout the video surface and the captions share.
+    func pictureLayout(in container: CGSize) -> PictureLayout {
+        PictureLayout.make(container: container, videoSize: videoSize, fillsScreen: fillsScreen,
+                           position: picturePosition, letterbox: letterbox, nudge: pictureNudge)
+    }
+
+    /// Whether there is a moved picture to adjust. The adjustment is kept for every
+    /// title, so it is not offered where a step would show nothing.
+    func canAdjustPicture(in container: CGSize) -> Bool {
+        PictureLayout.movesPicture(container: container, videoSize: videoSize, fillsScreen: fillsScreen,
+                                   position: picturePosition, letterbox: letterbox)
+    }
+
+    /// Steps the adjustment of the position in use and keeps it, for every title.
+    func adjustPictureNudge(bySteps steps: Int) {
+        guard picturePosition != .center else { return }
+        pictureNudge = PictureNudge.clamped(pictureNudge + steps)
+        PictureNudge.setSteps(pictureNudge, for: picturePosition)
+    }
+
+    /// The adjustment kept for the position in use.
+    private func loadPictureNudge() {
+        pictureNudge = PictureNudge.steps(for: picturePosition)
+    }
+
+    /// Where saved readings for the playing item go: its server, the item, and for one
+    /// version of it. Two servers number their items alike, so the server is in the key.
+    private var letterboxKeys: (item: String, season: String?)? {
+        switch source {
+        case .provider(let playback):
+            let ref = playback.item.ref
+            let season = playback.item.kind == .episode ? playback.item.parentRef : nil
+            return ("\(ref.providerID):\(ref.itemID)|\(playback.stream.source.id)",
+                    season.map { "\($0.providerID):season:\($0.itemID)" })
+        case .plex:
+            guard let ratingKey = metadata.ratingKey else { return nil }
+            let server = "plex@\(URL(string: serverURL)?.host ?? "")"
+            let season = metadata.type == "episode" ? metadata.parentRatingKey : nil
+            return ("\(server):\(ratingKey)|\(playingMediaID ?? "")", season.map { "\(server):season:\($0)" })
+        }
+    }
+
+    /// The measured picture for the details pane: "2.39:1", or that the frame has no
+    /// bars. nil on Center, where nothing is measured, and until the measurement is in.
+    var pictureSummary: String? {
+        guard picturePosition != .center else { return nil }
+        if let letterbox {
+            let share = letterbox.picture.upperBound - letterbox.picture.lowerBound
+            guard share > 0 else { return nil }
+            return String(format: "%.2f:1", Double(letterbox.frameAspect / share))
+        }
+        guard let key = letterboxKeys?.item, let known = LetterboxReadingStore.shared.reading(for: key),
+              known == nil else { return nil }
+        return String(localized: "Full Frame")
+    }
+
+    /// Reads the item's black bars from scrub stills (the server's, else the engine's),
+    /// once per item and only while the picture is moved. A remux codes its bars into a
+    /// 16:9 frame, so its size alone does not say where the picture is.
+    private func measureLetterboxIfNeeded() {
+        guard picturePosition != .center, letterbox == nil, letterboxTask == nil,
+              !isPlayingCinemaExtra else { return }
+        let keys = letterboxKeys
+        if let key = keys?.item, let known = LetterboxReadingStore.shared.reading(for: key) {
+            letterbox = known
+            return
+        }
+        // The server's stills (Plex's BIF, a provider's trickplay) are cheap, so the whole
+        // film is read. An engine still is a decode: without the server's, only every few
+        // are taken.
+        let times = LetterboxDetector.sampleTimes(
+            duration: duration, count: LetterboxDetector.denseSampleCount(duration: duration))
+        guard !times.isEmpty else { return }
+        // An episode starts where its season sits: a season is nearly always one shape.
+        // Its own measurement still runs, and has the last word.
+        var borrowed: LetterboxReading?
+        if let season = keys?.season, let saved = LetterboxReadingStore.shared.reading(for: season) { borrowed = saved }
+        if let borrowed { letterbox = borrowed }
+        let sparseCount = LetterboxDetector.sparseSampleCount
+        let sparseStride = max(1, (times.count + sparseCount - 1) / sparseCount)
+        let generation = itemGeneration
+        letterboxTask = Task { [weak self] in
+            // Let the start of playback have the link first.
+            try? await Task.sleep(for: .seconds(2))
+            var samples: [LetterboxDetector.Sample] = []
+            // Stills in a row the engine never gave: after two, it is not going to.
+            var misses = 0
+            // The engine stopped giving stills part-way: what was read is used for this
+            // play, and not kept as the film's answer.
+            var cutShort = false
+            // Engine stills take a while. Asked for from the controls, once one shows bars,
+            // say that the measurement is running.
+            var announced = false
+            // Whether the last still came ready from the server (Plex's BIF, a provider's
+            // trickplay). The first still is always asked for, and says.
+            var fromServer = true
+            for (index, time) in times.enumerated() {
+                // Another item, or another version of this one, is not what was being measured.
+                guard let self, !Task.isCancelled, self.itemGeneration == generation,
+                      self.letterboxKeys?.item == keys?.item else { return }
+                if index % sparseStride != 0, !fromServer { continue }
+                var image: CGImage?
+                (image, fromServer) = await self.scrubStill(at: time)
+                // The engine gives no still while playback needs the link (always at the
+                // start): wait and ask again, and leave the link alone between stills.
+                if !fromServer {
+                    var waits = 0
+                    while image == nil, waits < 5, misses < 2 {
+                        try? await Task.sleep(for: .seconds(2))
+                        guard !Task.isCancelled, self.itemGeneration == generation else { return }
+                        (image, fromServer) = await self.scrubStill(at: time)
+                        if fromServer { break }
+                        waits += 1
+                    }
+                    misses = image == nil ? misses + 1 : 0
+                    if misses >= 2 { cutShort = true }
+                    try? await Task.sleep(for: .milliseconds(500))
+                }
+                guard let image else { continue }
+                // The decode and the row scan stay off the main actor: a film's server
+                // stills are a few hundred of them back to back.
+                guard let sample = await Task.detached(priority: .utility, operation: {
+                    LetterboxDetector.sample(image)
+                }).value else { continue }
+                samples.append(sample)
+                if !announced, LetterboxDetector.announcesMeasuring(
+                    sample: sample, videoSize: self.videoSize, fromServer: fromServer,
+                    askedInPlayer: self.announcesLetterboxScan, borrowed: borrowed != nil) {
+                    announced = true
+                    self.showCompatibilityNotice(
+                        PlaybackNotice(title: String(localized: "Measuring for Picture Position"),
+                                       symbol: "arrow.up.and.down.square"), for: 6)
+                }
+            }
+            guard let self, !Task.isCancelled, self.itemGeneration == generation,
+                  self.letterboxKeys?.item == keys?.item else { return }
+            self.letterboxTask = nil
+            let reading: LetterboxReading?
+            switch LetterboxDetector.outcome(from: samples) {
+            case .unreadable:
+                // Not an answer: an episode keeps its season's place, and the next play
+                // measures again.
+                if announced {
+                    self.showCompatibilityNotice(
+                        PlaybackNotice(title: String(localized: "Couldn't Measure Picture"),
+                                       symbol: "arrow.up.and.down.square"))
+                }
+                return
+            case .fullFrame: reading = nil
+            case .bars(let found): reading = found
+            }
+            if !cutShort, let keys {
+                LetterboxReadingStore.shared.save(reading, for: keys.item)
+                if let season = keys.season { LetterboxReadingStore.shared.saveSeason(reading, for: season) }
+            }
+            self.letterbox = reading
+        }
+    }
+
+    private func resetLetterbox() {
+        letterboxTask?.cancel()
+        letterboxTask = nil
+        letterbox = nil
+        announcesLetterboxScan = false
+        loadPictureNudge()
+    }
+
     /// Current subtitle delay in seconds; positive = subtitles appear later.
     var subtitleDelaySeconds: Double { aetherSubtitleModel.delaySeconds }
 
@@ -551,6 +752,7 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         didSet {
             timeline.begin()
             serverEndedPlayback = false
+            resetLetterbox()
             cancelScrubThumbnailRequests()
             autoHideBackDeadline = nil
         }
@@ -789,8 +991,9 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
     var plexTranscodeStop: (String, String, String) async -> Void = {
         await PlexNetworkManager.shared.stopTranscodeSession(serverURL: $0, authToken: $1, sessionId: $2)
     }
+    /// Runs once the stop report is answered. A server slow to show it in its hubs is covered
+    /// by `PlexDataStore`'s rechecks, so nothing waits here.
     var plexPlaybackRefresh: () async -> Void = {
-        try? await Task.sleep(for: .seconds(2))
         NotificationCenter.default.post(name: .plexDataNeedsRefresh, object: nil)
     }
     var playbackRouteStart: (UniversalPlayerViewModel, PlaybackPlan, TimeInterval?) async throws -> Void = {
@@ -1362,12 +1565,13 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
 
     static let generatedSubtitlesFallbackKey = "generatedSubtitlesFallback"
 
-    /// Settings → Generated Subtitles: subtitles set to Always, no track in that language, English or unlabeled audio.
+    /// Settings → Generated Subtitles: subtitles set to Always, no track that could be in that language, English or unlabeled audio.
     private func fallBackToGeneratedSubtitles() {
         guard SettingsStore.bool(Self.generatedSubtitlesFallbackKey, default: false),
               offersGeneratedSubtitles, currentSubtitleTrackId == nil, !subtitlesPickedOff,
-              case .track(_, false, _, _) = TrackIntentStore.effectiveSubtitleIntent,
-              playingAudioLanguage.map({ TrackLanguage.normalize($0) == "eng" }) ?? true else { return }
+              TrackIntentResolver.allowsGeneratedSubtitles(intent: TrackIntentStore.effectiveSubtitleIntent,
+                                                           tracks: subtitleTracks, audioLanguage: playingAudioLanguage)
+        else { return }
         if case .off = carriedSubtitleSelection { return }
         selectSubtitleTrackWithoutSaving(id: Self.generatedSubtitleId)
     }
@@ -1507,6 +1711,7 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
 
         // Sticky per-item subtitle delay (OSD stepper).
         loadStoredSubtitleDelay()
+        loadPictureNudge()
 
         // A provider item plays the stream its provider resolved. Returns
         // before the Plex metadata fetch and ContentRouter, both of which
@@ -1521,6 +1726,7 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         if metadata.Media == nil || metadata.Media?.isEmpty == true {
             await fetchFullMetadataIfNeeded()
         }
+        await checkVersionFilesIfNeeded()
 
         await decideStreamPlan()
 
@@ -2187,6 +2393,7 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
             }
             updateTrackLists()
             preloadThumbnails()
+            measureLetterboxIfNeeded()
             startControlsHideTimer()
         } catch {
             guard stops == stopCount, generation == itemGeneration,
@@ -2948,7 +3155,11 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] duration in
-                if duration.isFinite, duration > 0 { self?.duration = duration }
+                guard let self, duration.isFinite, duration > 0 else { return }
+                let known = self.duration > 0
+                self.duration = duration
+                // An item whose metadata had no duration could not be measured at its start.
+                if !known, self.isPlaying { self.measureLetterboxIfNeeded() }
             }
             .store(in: &aetherCancellables)
     }
@@ -3280,19 +3491,56 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         )
     }
 
+    /// Chapter stills already made for this item, so reopening Chapters shows them at once.
+    private var chapterStills: (generation: Int, images: [TimeInterval: UIImage]) = (0, [:])
+
     /// A still for a chapter the server has no thumb for: the BIF frame, else an engine decode.
     func chapterStill(at time: TimeInterval) async -> UIImage? {
+        let generation = itemGeneration
+        if chapterStills.generation == generation, let image = chapterStills.images[time] { return image }
+        var (still, fromServer) = await scrubStill(at: time)
+        // The engine gives no still while playback needs the link (right after a load, a seek
+        // or a pause): wait and ask again. Closing the pane cancels the wait.
+        var waits = 0
+        while still == nil, !fromServer, waits < 10, !Task.isCancelled, itemGeneration == generation {
+            try? await Task.sleep(for: .seconds(1))
+            (still, fromServer) = await scrubStill(at: time)
+            waits += 1
+        }
+        guard let image = still.map({ UIImage(cgImage: $0) }), itemGeneration == generation else { return nil }
+        if chapterStills.generation != generation { chapterStills = (generation, [:]) }
+        chapterStills.images[time] = image
+        return image
+    }
+
+    /// A still of the item at `time`, and whether the server had it ready (a Plex BIF
+    /// frame, a provider's trickplay tile) rather than the engine decoding it.
+    private func scrubStill(at time: TimeInterval) async -> (image: CGImage?, fromServer: Bool) {
         if case .provider(let playback) = source,
            let still = await providerScrubPreviews.image(at: time, for: playback) {
-            return UIImage(cgImage: still)
+            return (still, true)
         }
         if currentScrubThumbnailSource == .server, let partId = metadata.Media?.first?.Part?.first?.id,
            let image = await PlexThumbnailService.shared.getThumbnail(
                partId: partId, time: time, serverURL: serverURL, authToken: authToken) {
-            return UIImage(cgImage: image)
+            return (image, true)
         }
-        guard let frame = await aetherPlayer?.scrubFrame(atSeconds: time, maxWidth: 640) else { return nil }
-        return UIImage(cgImage: frame)
+        return (await engineStill(at: time), false)
+    }
+
+    /// The engine stills asked for here, one at a time: a new request cancels the decode in
+    /// progress, so the letterbox scan and the chapter row would cancel each other's stills.
+    private var engineStillQueue: Task<CGImage?, Never>?
+
+    private func engineStill(at time: TimeInterval) async -> CGImage? {
+        let previous = engineStillQueue
+        let request = Task { [weak self] () -> CGImage? in
+            _ = await previous?.value
+            guard !Task.isCancelled else { return nil }
+            return await self?.aetherPlayer?.scrubFrame(atSeconds: time, maxWidth: 640)
+        }
+        engineStillQueue = request
+        return await withTaskCancellationHandler { await request.value } onCancel: { request.cancel() }
     }
 
     /// Build navigation markers from Plex chapters (preferred) or intro/credits markers (fallback).
@@ -4269,6 +4517,9 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         }
         plexStopDelivery?.allowsReplay = false
         stopCount += 1
+        // A stopped item is not measured: the stills would be fetched for nobody.
+        letterboxTask?.cancel()
+        letterboxTask = nil
         countdownTimer?.invalidate()
         countdownTimer = nil
         countdownSeconds = 0
@@ -5905,8 +6156,11 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
     private func applyVersion(_ choice: VersionChoice, to media: [PlexMedia]?, capKbps: Int? = nil) {
         guard let media, !media.isEmpty else { return }
         let selection = VersionRanking.select(choice, in: media, capKbps: capKbps)
+        let playing = playingMediaID
         metadata.Media = selection.media
         playingMediaID = selection.media.first.map { "\($0.id)" }
+        // Another version is another file, with its own bars: its start measures it.
+        if let playing, playing != playingMediaID { resetLetterbox() }
         playingMediaServerIndex = selection.serverIndex
     }
 
@@ -5976,7 +6230,8 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         guard let imdbID = await showIMDBID() else { return }
 
         let generation = itemGeneration
-        let backup = await IntroDBClient().markers(imdbID: imdbID, season: season, episode: episode)
+        let backup = await IntroDBClient().markers(imdbID: imdbID, season: season, episode: episode,
+                                                   duration: metadata.duration.map { TimeInterval($0) / 1000 })
         guard generation == itemGeneration else { return }  // item swapped mid-fetch
 
         let extras = backup.filter { marker in
@@ -6153,6 +6408,16 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
                 await preloadNextEpisode()
             }
         }
+    }
+
+    /// Hub metadata lists every version but not `checkFiles`, so a version whose file is gone
+    /// looks playable and can be picked (#645). Re-picks from full metadata when it matters.
+    private func checkVersionFilesIfNeeded() async {
+        guard case .plex = source, let ratingKey = metadata.ratingKey,
+              let media = metadata.Media, media.count > 1,
+              !media.contains(where: { $0.Part?.contains { $0.exists != nil } == true }),
+              let full = try? await plexMetadataFetch(serverURL, authToken, ratingKey) else { return }
+        applyVersion(baseVersionChoice, to: full.Media)
     }
 
     /// Fetch full metadata if parent keys or Media info are missing (e.g., from Continue Watching)
@@ -7574,16 +7839,6 @@ extension Notification.Name {
     /// Posted when player requests navigation to a specific content item
     /// userInfo contains: "ratingKey" (String), "type" (String: "show", "season", "movie")
     static let navigateToContent = Notification.Name("navigateToContent")
-
-    /// Posted when Plex data needs to be refreshed (e.g., after playback ends)
-    /// Views showing Plex content should refresh their data when receiving this
-    static let plexDataNeedsRefresh = Notification.Name("plexDataNeedsRefresh")
-
-    /// Posted when video playback starts (pauses hub polling)
-    static let plexPlaybackStarted = Notification.Name("plexPlaybackStarted")
-
-    /// Posted when video playback stops (resumes hub polling)
-    static let plexPlaybackStopped = Notification.Name("plexPlaybackStopped")
 }
 
 /// The server's decision refused the file while Aether was still opening it.

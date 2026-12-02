@@ -41,14 +41,10 @@ final class PlayerRailView: UIView {
     let audioButton = TransportControlButton(
         icon: UIImage(systemName: "waveform"), accessibilityLabel: String(localized: "Audio"),
         diameter: Metrics.toolDiameter)
-    /// VOD only: playback speed for this item.
-    let speedButton = TransportControlButton(
-        icon: UIImage(systemName: "gauge.with.dots.needle.67percent"), accessibilityLabel: String(localized: "Speed"),
-        diameter: Metrics.toolDiameter)
     let filterButton = TransportControlButton(
         icon: UIImage(systemName: "hand.raised"), accessibilityLabel: String(localized: "Content Filter"),
         diameter: Metrics.toolDiameter)
-    /// VOD only: streaming quality for this session.
+    /// Live TV only: the stream menu. VOD's Quality lives in the Playback Options pane.
     let qualityButton = TransportControlButton(
         icon: UIImage(systemName: "dial.medium"), accessibilityLabel: String(localized: "Quality"),
         diameter: Metrics.toolDiameter)
@@ -81,6 +77,8 @@ final class PlayerRailView: UIView {
     let insightsButton = PlayerInfoPillButton(title: String(localized: "Insights"))
     /// Technical media info and live playback stats.
     let detailsButton = PlayerInfoPillButton(title: String(localized: "Details"))
+    /// VOD only: the per-item settings pane (Speed, Quality).
+    let playbackOptionsButton = PlayerInfoPillButton(title: String(localized: "Playback Options"))
 
     var onSubtitles: (() -> Void)?
     /// Holding Subtitles turns them on or off (AVKit).
@@ -92,11 +90,11 @@ final class PlayerRailView: UIView {
     private let noteLabel = UILabel()
     private var noteHide: DispatchWorkItem?
     var onAudio: (() -> Void)?
-    var onSpeed: (() -> Void)?
     var onInfo: (() -> Void)?
     var onChapters: (() -> Void)?
     var onScores: (() -> Void)?
     var onDetails: (() -> Void)?
+    var onPlaybackOptions: (() -> Void)?
     /// A pill gained focus. While a pane is open this switches its tab, as AVKit's do.
     var onPillFocused: ((PlayerInfoPillButton) -> Void)?
     var onInsights: (() -> Void)?
@@ -134,7 +132,7 @@ final class PlayerRailView: UIView {
         skipPillSlot.isHidden = true
         skipPillSlot.isUserInteractionEnabled = false
         toolRow.addArrangedSubview(skipPillSlot)
-        [multiviewButton, recordButton, goLiveButton, subtitlesButton, audioButton, speedButton, filterButton, qualityButton,
+        [multiviewButton, recordButton, goLiveButton, subtitlesButton, audioButton, filterButton, qualityButton,
          watchTogetherButton].forEach { button in
             if let controlGlassEffect { button.setGlassEffect(controlGlassEffect) }
             toolRow.addArrangedSubview(button)
@@ -143,7 +141,7 @@ final class PlayerRailView: UIView {
         pillRow.axis = .horizontal
         pillRow.spacing = Metrics.pillGap
         pillRow.alignment = .center
-        [infoButton, scoresButton, chaptersButton, upNextButton, detailsButton, insightsButton].forEach { pill in
+        [infoButton, scoresButton, chaptersButton, upNextButton, detailsButton, playbackOptionsButton, insightsButton].forEach { pill in
             if let controlGlassEffect { pill.setGlassEffect(controlGlassEffect) }
             pillRow.addArrangedSubview(pill)
         }
@@ -185,11 +183,11 @@ final class PlayerRailView: UIView {
 
         subtitlesButton.onPress = { [weak self] in self?.onSubtitles?() }
         audioButton.onPress = { [weak self] in self?.onAudio?() }
-        speedButton.onPress = { [weak self] in self?.onSpeed?() }
         infoButton.onPress = { [weak self] in self?.onInfo?() }
         chaptersButton.onPress = { [weak self] in self?.onChapters?() }
         scoresButton.onPress = { [weak self] in self?.onScores?() }
         detailsButton.onPress = { [weak self] in self?.onDetails?() }
+        playbackOptionsButton.onPress = { [weak self] in self?.onPlaybackOptions?() }
         insightsButton.onPress = { [weak self] in self?.onInsights?() }
         upNextButton.onPress = { [weak self] in self?.onUpNext?() }
         filterButton.onPress = { [weak self] in self?.onFilter?() }
@@ -203,11 +201,11 @@ final class PlayerRailView: UIView {
         chaptersButton.isHidden = true
         scoresButton.isHidden = true
         detailsButton.isHidden = true
+        playbackOptionsButton.isHidden = true
         // Hidden until a host shows it — the Live TV rail shares this view but
         // has no content filter.
         filterButton.isHidden = true
         qualityButton.isHidden = true
-        speedButton.isHidden = true
         watchTogetherButton.isHidden = true
         // Live TV only, and only in the states that give them meaning.
         goLiveButton.isHidden = true
@@ -220,12 +218,7 @@ final class PlayerRailView: UIView {
         filterButton.isHidden = !available
     }
 
-    /// Show the Speed menu (VOD only; Live TV never does).
-    func setSpeedAvailable(_ available: Bool) {
-        speedButton.isHidden = !available
-    }
-
-    /// Show the Quality menu (VOD only; Live TV never does).
+    /// Show the stream menu (Live TV only, when the channel has streams to pick).
     func setQualityAvailable(_ available: Bool) {
         qualityButton.isHidden = !available
     }
@@ -311,6 +304,11 @@ final class PlayerRailView: UIView {
 
     func setDetailsAvailable(_ available: Bool) {
         detailsButton.isHidden = !available
+        updatePillEntryGuide()
+    }
+
+    func setPlaybackOptionsAvailable(_ available: Bool) {
+        playbackOptionsButton.isHidden = !available
         updatePillEntryGuide()
     }
 
@@ -448,7 +446,7 @@ final class PlayerRailView: UIView {
     var firstToolButton: UIView? { toolRow.arrangedSubviews.first { !$0.isHidden && $0 !== skipPillSlot } }
 
     func settingsMenuNeighbor(of source: TransportControlButton, movingRight: Bool) -> TransportControlButton? {
-        let settingsButtons = [subtitlesButton, audioButton, speedButton, filterButton, qualityButton, watchTogetherButton]
+        let settingsButtons = [subtitlesButton, audioButton, filterButton, watchTogetherButton]
         let buttons = toolRow.arrangedSubviews.compactMap { $0 as? TransportControlButton }.filter { settingsButtons.contains($0) }
         guard let index = buttons.firstIndex(of: source) else { return nil }
         let forward = movingRight != (toolRow.effectiveUserInterfaceLayoutDirection == .rightToLeft)

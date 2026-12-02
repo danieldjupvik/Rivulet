@@ -58,7 +58,7 @@ final class CardTrackListView: UIView, RailPanelMenuHandling {
     private struct MenuPage {
         let view = UIView()
         let header = UILabel()
-        let scroll = UIScrollView()
+        let scroll = ClampedScrollView()
         let rows = UIStackView()
         let topConstraint: NSLayoutConstraint
 
@@ -576,6 +576,34 @@ final class CardTrackListView: UIView, RailPanelMenuHandling {
             hasPinnedInitialFocus = true
             lastFocusedControl = row
         }
+        guard let y = centeredOffset() else { return }
+        coordinator.addCoordinatedAnimations { self.scrollView.contentOffset.y = y }
+    }
+
+    /// The offset that centers the focused row, clamped to the ends. In a short list (the Playback
+    /// Options pane) the engine's own scroll margins don't fit and it scrolls past the row.
+    private func centeredOffset() -> CGFloat? {
+        guard let control = lastFocusedControl, scrollView.contentSize.height > scrollView.bounds.height else { return nil }
+        let midY = control.convert(control.bounds, to: scrollView).midY
+        let maxY = scrollView.contentSize.height - scrollView.bounds.height
+        return min(max(0, midY - scrollView.bounds.height / 2), maxY)
+    }
+
+}
+
+/// Never scrolls past its content: the focus engine overshoots a list that has just taken focus.
+private final class ClampedScrollView: UIScrollView {
+    override var contentOffset: CGPoint {
+        get { super.contentOffset }
+        set { super.contentOffset = clamped(newValue) }
+    }
+
+    override func setContentOffset(_ offset: CGPoint, animated: Bool) {
+        super.setContentOffset(clamped(offset), animated: animated)
+    }
+
+    private func clamped(_ offset: CGPoint) -> CGPoint {
+        CGPoint(x: offset.x, y: min(max(0, offset.y), max(0, contentSize.height - bounds.height)))
     }
 }
 

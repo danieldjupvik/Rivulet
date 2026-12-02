@@ -267,6 +267,8 @@ final class MediaItemDetailPageViewController: UIViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         themeVideo.setActive(false)
+        // Closing: have Home's Continue Watching current by the time the page behind shows.
+        if isBeingDismissed { Task { await PlexDataStore.shared.refreshContinueWatchingIfStale() } }
     }
 
     @objc private func dismissSelf() { dismiss(animated: true) }
@@ -492,15 +494,7 @@ final class MediaItemDetailPageViewController: UIViewController {
                     let service = PlexWatchlistService.shared
                     if service.contains(guid: guid) || service.contains(tmdbId: tmdbID) {
                         await service.remove(guid: guid)
-                    } else {
-                        let entry = PlexWatchlistItem(
-                            id: guid,
-                            title: item.title,
-                            year: item.year,
-                            type: item.kind == .movie ? .movie : .show,
-                            posterURL: item.artwork.poster,
-                            guids: [guid]
-                        )
+                    } else if let entry = PlexWatchlistItem(tmdb: item) {
                         await service.add(guid: guid, item: entry)
                     }
                     render()
