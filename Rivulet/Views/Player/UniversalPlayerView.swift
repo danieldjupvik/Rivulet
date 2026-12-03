@@ -380,7 +380,7 @@ final class RemoteInputHandler: ObservableObject {
 }
 
 @MainActor
-private final class UniversalPlaybackInputTarget: PlaybackInputTarget {
+final class UniversalPlaybackInputTarget: PlaybackInputTarget {
     weak var viewModel: UniversalPlayerViewModel?
     var onResetRemoteInput: (() -> Void)?
 
@@ -426,7 +426,7 @@ private final class UniversalPlaybackInputTarget: PlaybackInputTarget {
         }
 
         switch action {
-        case .play:
+        case .play, .playPause:
             if vm.isScrubbing {
                 let speedBefore = vm.scrubSpeed
                 PlaybackInputTelemetry.shared.recordScrubTransition(
@@ -438,10 +438,12 @@ private final class UniversalPlaybackInputTarget: PlaybackInputTarget {
                 )
                 Task { await vm.commitScrub() }
                 onResetRemoteInput?()
-            } else {
+                vm.showControlsTemporarily()
+            } else if case .play = action {
                 vm.resume()
+            } else {
+                vm.togglePlayPause()
             }
-            vm.showControlsTemporarily()
 
         case .pause:
             if vm.isScrubbing {
@@ -457,23 +459,6 @@ private final class UniversalPlaybackInputTarget: PlaybackInputTarget {
                 onResetRemoteInput?()
             } else {
                 vm.pause()
-            }
-            vm.showControlsTemporarily()
-
-        case .playPause:
-            if vm.isScrubbing {
-                let speedBefore = vm.scrubSpeed
-                PlaybackInputTelemetry.shared.recordScrubTransition(
-                    surface: .vod,
-                    transition: .commit,
-                    source: source,
-                    speedBefore: speedBefore,
-                    speedAfter: 0
-                )
-                Task { await vm.commitScrub() }
-                onResetRemoteInput?()
-            } else {
-                vm.togglePlayPause()
             }
             vm.showControlsTemporarily()
 
@@ -922,7 +907,7 @@ struct UniversalPlayerView: View {
 /// Player error overlay with explicit default focus. The highlight reads its own
 /// `@FocusState`, since `AppStoreButtonStyle`'s does not track focus inside `makeBody`.
 @MainActor
-private struct PlayerErrorOverlay: View {
+struct PlayerErrorOverlay: View {
     let error: PlayerError
     let iconSystemName: String
     let iconColor: Color
