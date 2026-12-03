@@ -855,6 +855,43 @@ struct ProviderPlayerDeliveryTests {
     }
 
     @Test
+    func retryAfterPlexTerminationRestoresMissingCastAndPreservesTrivia() async throws {
+        let reporter = PlexProgressReporter(countedPlay: { _, _, _ in false }, openSession: { _, _, _, _ in false },
+            request: { _, _ in Data(#"{"MediaContainer":{"terminationCode":2006,"terminationText":"Stopped by server"}}"#.utf8) })
+        let listing = PlexMetadata(ratingKey: "movie", type: "movie")
+        var detail = try JSONDecoder().decode(PlexMetadata.self, from: Data("""
+            {"ratingKey":"movie","type":"movie","Media":[{"id":1,"Part":[{"id":1,"key":"/library/parts/1/file.mkv"}]}]}
+            """.utf8))
+        detail.Role = [PlexRole(tag: "Lead Actor")]
+        let gate = PlayerResultGate<PlexMetadata>()
+        defer { gate.resolve(detail) }
+        let server = PlexServerAddress(address: "http://127.0.0.1:9", token: "t")
+        let vm = UniversalPlayerViewModel(metadata: listing, serverURL: server.address, authToken: server.token,
+                                          plexProgressReporter: reporter)
+        defer { vm.stopPlayback() }
+        vm.plexPlaybackRefresh = {}
+        vm.plexTranscodeStop = { _, _, _ in }
+        vm.playbackRouteStart = { vm, _, _ in vm.updatePlaybackState(.ready) }
+        vm.plexMetadataFetch = { _, _, _ in await gate.wait() }
+        let trivia = try #require(ScrubStatesProbe.fixtureTrivia)
+        vm.debugSetInsightsTrivia(trivia)
+        let session = try #require(vm.buildRivuletHLSURL(offset: 0)?.headers["X-Plex-Session-Identifier"])
+        await reporter.beginPlaybackSession(ratingKey: "movie", sessionIdentifier: session, server: server)
+        let pendingCast = Task { await vm.loadInsightsCast() }
+        try await gate.waitUntilRequested()
+
+        vm.reportPlaybackState(.playing)
+        try await waitForPlayerCondition { vm.playbackState.isFailed }
+        gate.resolve(detail)
+        await pendingCast.value
+        #expect(vm.insightsCast.isEmpty)
+
+        await vm.retryPlayback()
+        try await waitForPlayerCondition { vm.insightsCast.map(\.name) == ["Lead Actor"] }
+        #expect(vm.insightsTrivia?.id == trivia.id)
+    }
+
+    @Test
     func infoPaneClosesWhenPlaybackAdvancesToAnotherEpisode() async throws {
         let provider = StubMediaProvider(id: "jellyfin:srv", kind: .jellyfin)
         let current = episode("e1", number: 1)

@@ -365,6 +365,7 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
     /// Cancels the mid-playback trivia re-check on item swaps or player teardown.
     private var insightsRecheckTask: Task<Void, Never>?
     private var insightsStopCount = 0
+    private var insightsRetryGeneration: Int?
     @Published var countdownSeconds: Int = 0
 
     /// What `countdownSeconds` started at. The one resolved copy of the
@@ -2270,7 +2271,19 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         resetPreparedStreamContext()
         plexStopDelivery = nil
 
+        let generation = itemGeneration, stops = stopCount
         await startPlayback()
+        func canRestoreInsights() -> Bool {
+            generation == itemGeneration && stops == stopCount && !playbackState.isFailed && !Task.isCancelled
+        }
+        guard insightsRetryGeneration == generation, canRestoreInsights() else { return }
+        insightsRetryGeneration = nil
+        if insightsCast.isEmpty {
+            Task { if canRestoreInsights(), insightsCast.isEmpty { await loadInsightsCast() } }
+        }
+        if insightsTrivia == nil {
+            Task { if canRestoreInsights(), insightsTrivia == nil { await loadInsightsTrivia() } }
+        }
     }
 
     func startPlayback() async {
@@ -4539,6 +4552,7 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         titleLogoResolveTask = nil
         if !preservingInsights {
             insightsStopCount += 1
+            insightsRetryGeneration = nil
             providerShow?.task.cancel()
             providerShow = nil
             plexShow?.task.cancel()
@@ -7675,6 +7689,7 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         timeline.close()
         DiagLog.notice(.playback, "Plex server terminated the session")
         stopPlayback()
+        insightsRetryGeneration = itemGeneration
         errorMessage = reason
         updatePlaybackState(.failed(.serverTerminated(reason)))
     }
