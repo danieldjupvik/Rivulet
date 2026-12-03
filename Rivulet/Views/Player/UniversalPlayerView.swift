@@ -426,7 +426,7 @@ final class UniversalPlaybackInputTarget: PlaybackInputTarget {
         }
 
         switch action {
-        case .play, .playPause:
+        case .play, .playPause, .pause:
             if vm.isScrubbing {
                 let speedBefore = vm.scrubSpeed
                 PlaybackInputTelemetry.shared.recordScrubTransition(
@@ -441,26 +441,12 @@ final class UniversalPlaybackInputTarget: PlaybackInputTarget {
                 vm.showControlsTemporarily()
             } else if case .play = action {
                 vm.resume()
+            } else if case .pause = action {
+                vm.pause()
+                vm.showControlsTemporarily()
             } else {
                 vm.togglePlayPause()
             }
-
-        case .pause:
-            if vm.isScrubbing {
-                let speedBefore = vm.scrubSpeed
-                PlaybackInputTelemetry.shared.recordScrubTransition(
-                    surface: .vod,
-                    transition: .commit,
-                    source: source,
-                    speedBefore: speedBefore,
-                    speedAfter: 0
-                )
-                Task { await vm.commitScrub() }
-                onResetRemoteInput?()
-            } else {
-                vm.pause()
-            }
-            vm.showControlsTemporarily()
 
         case .seekRelative(let seconds):
             guard vm.postVideoState == .hidden else { return }
