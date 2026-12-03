@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
+import AVFoundation
 import SwiftUI
 import Testing
 import UIKit
@@ -62,7 +63,7 @@ struct PlayerRailViewTests {
         let vm = UniversalPlayerViewModel(metadata: PlexMetadata(type: "movie"),
                                           serverURL: "http://plex.local", authToken: "t")
         defer { vm.updatePlaybackState(.idle) }
-        for state in [UniversalPlaybackState.loading, .ready, .buffering] {
+        for state in [UniversalPlaybackState.idle, .loading, .ready, .buffering] {
             vm.updatePlaybackState(state)
             #expect(vm.paneIdleAction(isDetails: false) == .postpone)
         }
@@ -71,9 +72,11 @@ struct PlayerRailViewTests {
         #expect(vm.paneIdleAction(isDetails: false) == .hideControls)
         #expect(vm.paneIdleAction(isDetails: true) == .keepOpen)
 
-        vm.updatePlaybackState(.paused)
-        #expect(vm.paneIdleAction(isDetails: false) == .closePane)
-        #expect(vm.paneIdleAction(isDetails: true) == .keepOpen)
+        for state in [UniversalPlaybackState.paused, .ended] {
+            vm.updatePlaybackState(state)
+            #expect(vm.paneIdleAction(isDetails: false) == .closePane)
+            #expect(vm.paneIdleAction(isDetails: true) == .keepOpen)
+        }
     }
 
     @Test
@@ -136,15 +139,10 @@ struct PlayerRailViewTests {
         vm.updatePlaybackState(.playing)
         let controller = PlayerContainerViewController(rootView: Color.black, viewModel: vm,
                                                        inputCoordinator: PlaybackInputCoordinator())
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let previousKeyWindow = scene.keyWindow
-        let window = UIWindow(windowScene: scene)
-        window.frame = scene.coordinateSpace.bounds
-        window.rootViewController = controller
+        let window = try TestKeyWindow(rootViewController: controller)
         window.makeKeyAndVisible()
         defer {
-            window.isHidden = true
-            previousKeyWindow?.makeKey()
+            window.restorePreviousWindow()
             vm.updatePlaybackState(.idle)
         }
         controller.view.layoutIfNeeded()
@@ -183,16 +181,6 @@ struct PlayerRailViewTests {
         try await waitForPlayerCondition { focus.focusedItem === rail.chaptersButton }
     }
 
-    private func waitForPlayerCondition(timeout: Duration = .seconds(2),
-                                        sourceLocation: SourceLocation = #_sourceLocation,
-                                        _ predicate: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while !predicate(), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        try #require(predicate(), sourceLocation: sourceLocation)
-    }
-
     enum DescriptionOrigin: CaseIterable {
         case info, insights, pauseInsights, infoFailure, pauseInsightsFailure
     }
@@ -207,15 +195,10 @@ struct PlayerRailViewTests {
         vm.updatePlaybackState(paused ? .paused : .playing)
         let controller = FocusTestPlayer(rootView: ErrorFocusFixture(vm: vm), viewModel: vm,
                                          inputCoordinator: PlaybackInputCoordinator())
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let previousKeyWindow = scene.keyWindow
-        let window = UIWindow(windowScene: scene)
-        window.frame = scene.coordinateSpace.bounds
-        window.rootViewController = controller
+        let window = try TestKeyWindow(rootViewController: controller)
         window.makeKeyAndVisible()
         defer {
-            window.isHidden = true
-            previousKeyWindow?.makeKey()
+            window.restorePreviousWindow()
             vm.updatePlaybackState(.idle)
         }
 
@@ -279,7 +262,7 @@ struct PlayerRailViewTests {
         try await waitForPlayerCondition { (focus.focusedItem as? UIView)?.isDescendant(of: overlay) == true }
         #expect(vm.showControls == !paused)
         #expect(vm.isRailPanelOpen == !paused)
-        #expect(vm.controlsOwnRemoteInput)
+        #expect(controller.controlsOwnFocus)
         #expect(pane.alpha == 1)
 
         if origin == .infoFailure || origin == .pauseInsightsFailure {
@@ -319,9 +302,58 @@ struct PlayerRailViewTests {
             #expect(pane.superview === controller.view)
             if paused {
                 #expect(vm.pausePresentation == .info)
-                #expect(vm.controlsOwnRemoteInput == false)
+                #expect(controller.controlsOwnFocus == false)
             }
         }
+    }
+
+    @Test(arguments: [(9.9, 9.9, false), (10.1, 9.9, true), (9.9, 10.1, true), (9.9, 10.3, false)])
+    func touchTapOnlyCountsClicksDuringItsContact(_ input: (TimeInterval, TimeInterval, Bool)) {
+        let (clickpadDownAt, selectBeganAt, isClick) = input
+        #expect(PlayerTouchTapGestureRecognizer.hasClick(during: 10...10.2, clickpadDownAt: clickpadDownAt,
+                                                          selectBeganAt: selectBeganAt) == isClick)
+    }
+
+    enum ResumeInput: CaseIterable {
+        case play, playPause, centerClick
+    }
+
+    private final class FixtureBundle: NSObject {}
+
+    @Test(arguments: ResumeInput.allCases, [false, true])
+    func resumingRequestsPlaybackAndKeepsControlsVisibility(_ input: ResumeInput, controlsVisible: Bool) throws {
+        let bundle = Bundle(for: FixtureBundle.self)
+        let clip = try #require(bundle.url(forResource: "hero-theme", withExtension: "mp4")
+            ?? bundle.url(forResource: "hero-theme", withExtension: "mp4", subdirectory: "Fixtures"))
+        let vm = UniversalPlayerViewModel(metadata: PlexMetadata(type: "movie"),
+                                          serverURL: "http://plex.local", authToken: "t")
+        defer { vm.stopPlayback() }
+        try vm.loadAVPlayer(url: clip, headers: nil)
+        let player = try #require(vm.player)
+        try #require(player.rate == 0)
+        let coordinator = PlaybackInputCoordinator()
+        let target = UniversalPlaybackInputTarget(viewModel: vm)
+        coordinator.target = target
+        vm.updatePlaybackState(.paused)
+        vm.showControls = controlsVisible
+
+        switch input {
+        case .play:
+            coordinator.handle(action: .play, source: .mpRemoteCommand)
+        case .playPause:
+            coordinator.handle(action: .playPause, source: .irPress)
+        case .centerClick:
+            let controller = PlayerContainerViewController(rootView: Color.black, viewModel: vm,
+                                                           inputCoordinator: coordinator)
+            let remote = PlayerRemoteInput(coordinator: coordinator)
+            remote.host = controller
+            let proxy = ScrubberFocusProxyView()
+            remote.wire(scrubberProxy: proxy)
+            proxy.onSelect?()
+        }
+
+        #expect(player.rate > 0)
+        #expect(vm.showControls == controlsVisible)
     }
 
     @Test
@@ -349,15 +381,10 @@ struct PlayerRailViewTests {
         vm.updatePlaybackState(.playing)
         let controller = PlayerContainerViewController(rootView: Color.black, viewModel: vm,
                                                        inputCoordinator: PlaybackInputCoordinator())
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let previousKeyWindow = scene.keyWindow
-        let window = UIWindow(windowScene: scene)
-        window.frame = scene.effectiveGeometry.coordinateSpace.bounds
-        window.rootViewController = controller
+        let window = try TestKeyWindow(rootViewController: controller)
         window.makeKeyAndVisible()
         defer {
-            window.isHidden = true
-            previousKeyWindow?.makeKey()
+            window.restorePreviousWindow()
             vm.updatePlaybackState(.idle)
         }
 

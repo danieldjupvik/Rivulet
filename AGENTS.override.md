@@ -33,6 +33,7 @@ Codex loads this file instead of the root AGENTS.md. Before working, also read t
 - Keep fork main integration separate from upstream contribution branches. Base upstream contributions on upstream main; never merge fork main into them, which would expose fork configuration and unrelated changes.
 - Never link or reference upstream contribution PRs in fork PR metadata or commit messages unless the user explicitly requests it. Such references create unwanted upstream timeline entries.
 - Prefer the visible checkout. Preserve unrelated changes and stashes; do not treat old experiments as disposable without checking.
+- For new UI text, add English source strings to the String Catalog. Include Norwegian translations once the project supports Norwegian. Add support for Norwegian and translate other languages in separate localization changes.
 - Validate code changes with builds and relevant tests. Textually clean merges do not prove behavior or signing works. Physical-device verification matters for tvOS focus and remote gestures.
 
 ## Preparing upstream contributions

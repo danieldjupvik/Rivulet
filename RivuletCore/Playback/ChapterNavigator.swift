@@ -13,21 +13,25 @@ import Foundation
 nonisolated enum ChapterNavigator {
     static func activeIndex(at time: TimeInterval, duration: TimeInterval, chapters: [PlexChapter]) -> Int? {
         guard time.isFinite, time >= 0, duration <= 0 || time < duration else { return nil }
+        guard let latestStart = chapters.lazy.map({ $0.startTimeOffset ?? 0 })
+            .filter({ time >= TimeInterval($0) / 1000 }).max() else { return nil }
+
         var active: (index: Int, start: Int)?
         for (index, chapter) in chapters.enumerated() {
             let start = chapter.startTimeOffset ?? 0
-            guard time >= TimeInterval(start) / 1000 else { continue }
+            guard start <= latestStart else { continue }
+            if let end = chapter.endTimeOffset, end >= start {
+                guard time < TimeInterval(end) / 1000 else { continue }
+            } else {
+                guard start == latestStart else { continue }
+            }
             if let active, start <= active.start {
                 guard start == active.start, chapter.startTimeOffset != nil,
                       chapters[active.index].startTimeOffset == nil else { continue }
             }
             active = (index, start)
         }
-        guard let active else { return nil }
-        if let end = chapters[active.index].endTimeOffset, end > active.start, time >= TimeInterval(end) / 1000 {
-            return nil
-        }
-        return active.index
+        return active?.index
     }
 
     /// Next/previous chapter start relative to `from`. Backward snaps

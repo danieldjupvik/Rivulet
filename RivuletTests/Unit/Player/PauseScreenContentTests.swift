@@ -153,7 +153,7 @@ final class PauseScreenContentTests: XCTestCase {
 @MainActor
 struct PauseScreenEndTimeTests {
     @Test(arguments: [(Float(0.5), 7200.0), (Float(2), 1800.0), (Float(0), 3600.0)])
-    func pauseEndTimeUsesWallClockTime(_ input: (Float, TimeInterval)) {
+    func bothPauseLabelsUseWallClockTime(_ input: (Float, TimeInterval)) {
         let (speed, wallTime) = input
         let now = Date(timeIntervalSince1970: 1_000_000)
         var end: Date?
@@ -162,6 +162,6 @@ struct PauseScreenEndTimeTests {
             return "8:30 PM"
         }
         #expect(end == now.addingTimeInterval(wallTime))
-        #expect(line == String(localized: "\(FolderRowDetail.length(3600)) left · Ends at \("8:30 PM")"))
+        #expect(line == String(localized: "\(FolderRowDetail.length(wallTime)) left · Ends at \("8:30 PM")"))
     }
 }

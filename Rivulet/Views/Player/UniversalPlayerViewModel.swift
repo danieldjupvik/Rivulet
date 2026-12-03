@@ -208,13 +208,14 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         }
     }
 
-    var infoReviewRating: MediaRating? {
-        let ratings = switch source {
-        case .plex: PlexMediaMapper.ratings(metadata)
+    var infoReviewRatings: [MediaRating] {
+        switch source {
+        case .plex: mergedPlexReviewRatings ?? PlexMediaMapper.ratings(metadata)
         case .provider(let playback): playback.detail.ratings
         }
-        return MediaRating.detailRating(in: ratings)
     }
+
+    private var mergedPlexReviewRatings: [MediaRating]?
 
     var infoGenre: String? {
         switch source {
@@ -363,6 +364,7 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
     private var requestedInsightKeys: Set<String> = []
     /// Cancels the mid-playback trivia re-check on item swaps or player teardown.
     private var insightsRecheckTask: Task<Void, Never>?
+    private var insightsStopCount = 0
     @Published var countdownSeconds: Int = 0
 
     /// What `countdownSeconds` started at. The one resolved copy of the
@@ -754,6 +756,7 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
             serverEndedPlayback = false
             resetLetterbox()
             cancelScrubThumbnailRequests()
+            mergedPlexReviewRatings = nil
             autoHideBackDeadline = nil
         }
     }
@@ -812,11 +815,6 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
     private var pausedPosterTimers: [Timer] = []
     private static let pauseScreenSchedule: [(delay: TimeInterval, tier: PausePresentation)] =
         [(10, .info), (30, .art), (120, .dimmed)]
-    var hasDescriptionOverlay: (@MainActor () -> Bool)?
-    var controlsOwnRemoteInput: Bool {
-        controlsFocusActive || isRailPanelOpen || hasDescriptionOverlay?() == true
-    }
-
     /// True while a rail panel is presented, so the pause screen stays off.
     /// Set by `PlayerContainerViewController`.
     var isRailPanelOpen = false {
@@ -2268,7 +2266,7 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         isAttemptingRivuletHLSFallback = false
 
         // Stop existing player before retrying
-        stopPlayback()
+        stopPlayback(preservingInsights: true)
         resetPreparedStreamContext()
         plexStopDelivery = nil
 
@@ -2281,12 +2279,11 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         guard stops == stopCount, !Task.isCancelled else { return }
         // Overlaps the metadata fetch; it reads only artwork paths that fetch never writes.
         let seasonPoster = Task { await fetchSeasonPosterIfNeeded() }
-        // Fetch detailed metadata if markers or chapters are missing
         let hasMarkers = !(metadata.Marker ?? []).isEmpty
         let hasChapters = !(metadata.Chapter ?? []).isEmpty
         let hasStreamDetails = metadata.Media?.first?.Part?.first?.Stream?.isEmpty == false
         if !hasMarkers || !hasChapters || !hasStreamDetails {
-            await loadPlexPlaybackMetadata()
+            await fetchMarkersIfNeeded()
         }
         guard stops == stopCount, !Task.isCancelled else { return }
         // Arm the local content filter for this item: reload settings, restore
@@ -4511,7 +4508,7 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         }
     }
 
-    func stopPlayback() {
+    func stopPlayback(preservingInsights: Bool = false) {
         if case .plex = source, !isPlayingCinemaExtra {
             sendTimeline(time: currentTime, state: "stopped", force: true)
         }
@@ -4540,14 +4537,17 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         cancelAetherStallWatchdog()
         titleLogoResolveTask?.cancel()
         titleLogoResolveTask = nil
-        providerShow?.task.cancel()
-        providerShow = nil
-        plexShow?.task.cancel()
-        plexShow = nil
-        fullPlexItemMetadataTask?.task.cancel()
-        fullPlexItemMetadataTask = nil
-        insightsRecheckTask?.cancel()
-        insightsRecheckTask = nil
+        if !preservingInsights {
+            insightsStopCount += 1
+            providerShow?.task.cancel()
+            providerShow = nil
+            plexShow?.task.cancel()
+            plexShow = nil
+            insightsFullMetadataTask?.task.cancel()
+            insightsFullMetadataTask = nil
+            insightsRecheckTask?.cancel()
+            insightsRecheckTask = nil
+        }
         clearReplayWindow(reason: "playback stopped")
         contentFilter.reset()
         muteEdgeWork?.cancel()
@@ -4614,13 +4614,14 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
 
     /// Resume playback (used by remote commands)
     func resume() {
+        let revealsControls = playbackState != .paused || showControls
         pausedDueToAppInactive = false
         hidePausedPoster()
         if plexStopDelivery?.allowsReplay == true {
             reopenPlexTimeline(at: currentTime)
         }
         requestPlay()
-        showControlsTemporarily()
+        if revealsControls { showControlsTemporarily() }
     }
 
     /// Pause playback (used by remote commands)
@@ -5271,9 +5272,9 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
             generatedSubtitlesPickedOn = metadata.ratingKey
             return
         }
-        TrackIntentStore.saveSubtitlePick(
+        TrackIntentStore.subtitleIntent = .afterPick(
             id.flatMap { id in subtitleTracks.first { $0.id == id } },
-            audioLanguage: playingAudioLanguage)
+            replacing: TrackIntentStore.effectiveSubtitleIntent, audioLanguage: playingAudioLanguage)
     }
 
     // MARK: - Subtitle Search
@@ -5326,7 +5327,8 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
             guard let arrived else {
                 return showCompatibilityNotice(PlaybackNotice(title: String(localized: "Subtitles Didn't Arrive"), symbol: "captions.bubble"))
             }
-            TrackIntentStore.saveSubtitlePick(arrived, audioLanguage: playingAudioLanguage)
+            TrackIntentStore.subtitleIntent = .afterPick(
+                arrived, replacing: TrackIntentStore.effectiveSubtitleIntent, audioLanguage: playingAudioLanguage)
             tracks.subtitle = .track(arrived.id)
             hideCompatibilityNotice()
             enqueueStreamWork { vm in
@@ -5351,6 +5353,7 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
             guard let added = media.first?.Part?.first?.Stream?.first(where: {
                 $0.isSubtitle && $0.key != nil && !known.contains($0.id)
             }) else { continue }
+            network.forgetRecentReads()
             metadata.Media = media
             return MediaTrack(from: added)
         }
@@ -5642,10 +5645,12 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
     func paneIdleAction(isDetails: Bool) -> PaneIdleAction {
         guard !isDetails, controlsAllowAutoHide else { return .keepOpen }
         switch playbackState {
-        case .loading, .ready, .buffering:
+        case .idle, .loading, .ready, .buffering:
             return .postpone
-        case .playing, .paused:
-            return playbackState == .playing ? .hideControls : .closePane
+        case .playing:
+            return .hideControls
+        case .paused, .ended:
+            return .closePane
         default:
             return .keepOpen
         }
@@ -6181,37 +6186,47 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         return metadata.Media?.first.map { VersionRanking.key($0).tier } ?? 0
     }
 
-    func loadPlexPlaybackMetadata() async {
+    /// Fetch detailed metadata with markers if not already present
+    private func fetchMarkersIfNeeded() async {
+        // A provider item's shim already carries markers, chapters and streams.
+        guard case .plex = source, let ratingKey = metadata.ratingKey else {
+            return
+        }
+
         let generation = itemGeneration
         let stops = stopCount
-        guard let detailedMetadata = await fullPlexItemMetadata(),
-              generation == itemGeneration, stops == stopCount, !Task.isCancelled else { return }
+        do {
+            let detailedMetadata = try await plexMetadataFetch(serverURL, authToken, ratingKey)
+            guard generation == itemGeneration, stops == stopCount, !Task.isCancelled else { return }
+            mergedPlexReviewRatings = MediaRating.ordered(
+                PlexMediaMapper.ratings(detailedMetadata) + PlexMediaMapper.ratings(metadata))
 
-        if let markers = detailedMetadata.Marker, !markers.isEmpty {
-            metadata.Marker = markers
-        }
+            // Update metadata with markers from detailed fetch
+            if let markers = detailedMetadata.Marker, !markers.isEmpty {
+                metadata.Marker = markers
+            }
 
-        if let chapters = detailedMetadata.Chapter, !chapters.isEmpty {
-            metadata.Chapter = chapters
-        }
+            // Update chapters (Plex returns these at metadata level, not inside Part)
+            if let chapters = detailedMetadata.Chapter, !chapters.isEmpty {
+                metadata.Chapter = chapters
+            }
 
-        applyVersion(currentVersionChoice, to: detailedMetadata.Media)
+            // Update Media (includes Part with stream details)
+            // Hub items often lack Part/Stream data
+            if let media = detailedMetadata.Media, !media.isEmpty {
+                applyVersion(currentVersionChoice, to: media)
+            }
 
-        if metadata.summary == nil { metadata.summary = detailedMetadata.summary }
-        if metadata.Genre == nil { metadata.Genre = detailedMetadata.Genre }
-        if metadata.contentRating == nil { metadata.contentRating = detailedMetadata.contentRating }
-        if metadata.Rating?.isEmpty != false { metadata.Rating = detailedMetadata.Rating }
-        if metadata.rating == nil {
-            metadata.rating = detailedMetadata.rating
-            metadata.ratingImage = detailedMetadata.ratingImage
+            // Fill in missing display info (summary, genres, etc.)
+            if metadata.summary == nil { metadata.summary = detailedMetadata.summary }
+            if metadata.Genre == nil { metadata.Genre = detailedMetadata.Genre }
+            if metadata.contentRating == nil { metadata.contentRating = detailedMetadata.contentRating }
+            // External ids (imdb://, tmdb://): the content filter can key its
+            // list lookup on them, and hub items arrive without them.
+            if metadata.Guid == nil { metadata.Guid = detailedMetadata.Guid }
+        } catch {
+            print("⏭️ [Skip] Failed to fetch detailed metadata: \(error)")
         }
-        if metadata.audienceRating == nil {
-            metadata.audienceRating = detailedMetadata.audienceRating
-            metadata.audienceRatingImage = detailedMetadata.audienceRatingImage
-        }
-        // External ids (imdb://, tmdb://): the content filter can key its
-        // list lookup on them, and hub items arrive without them.
-        if metadata.Guid == nil { metadata.Guid = detailedMetadata.Guid }
     }
 
     /// Adds IntroDB backup markers for kinds Plex didn't provide. Episodes
@@ -6522,6 +6537,10 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         upNextEpisodes = episodes
     }
 
+    private func canApplyInsightsLoad(generation: Int, stops: Int) -> Bool {
+        generation == itemGeneration && stops == insightsStopCount && !Task.isCancelled
+    }
+
     /// Load cast for the Insights rail panel. TMDB credits are primary
     /// (headshots + character names) when the item resolves to a TMDB id;
     /// falls back to Plex `Role` data (own metadata, then the show's, for
@@ -6529,10 +6548,10 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
     /// has cast.
     func loadInsightsCast() async {
         let generation = itemGeneration
-        let stops = stopCount
+        let stops = insightsStopCount
         let isMovie = metadata.type == "movie"
         let tmdbId = await insightsTmdbID()
-        guard generation == itemGeneration, stops == stopCount, !Task.isCancelled else { return }
+        guard canApplyInsightsLoad(generation: generation, stops: stops) else { return }
 
         var people: [MediaPerson] = []
 
@@ -6550,10 +6569,10 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
 
         // Plex Role fallback: item's own roles, then (episodes) the show's roles.
         if people.isEmpty, case .plex = source {
-            guard generation == itemGeneration, stops == stopCount, !Task.isCancelled else { return }
+            guard canApplyInsightsLoad(generation: generation, stops: stops) else { return }
             // Hub items carry a truncated Role list (3 on Continue Watching).
-            var roles = await fullPlexItemMetadata()?.Role ?? metadata.Role ?? []
-            guard generation == itemGeneration, stops == stopCount, !Task.isCancelled else { return }
+            var roles = await insightsFullMetadata()?.Role ?? metadata.Role ?? []
+            guard canApplyInsightsLoad(generation: generation, stops: stops) else { return }
             if roles.isEmpty, metadata.type == "episode" {
                 roles = await plexShowMetadata()?.Role ?? []
             }
@@ -6567,12 +6586,12 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         if people.isEmpty, case .provider(let playback) = source {
             people = playback.detail.cast
             if people.isEmpty, metadata.type == "episode" {
-                guard generation == itemGeneration, stops == stopCount, !Task.isCancelled else { return }
+                guard canApplyInsightsLoad(generation: generation, stops: stops) else { return }
                 people = await providerShowDetail(playback)?.cast ?? []
             }
         }
 
-        guard generation == itemGeneration, stops == stopCount, !Task.isCancelled else { return }
+        guard canApplyInsightsLoad(generation: generation, stops: stops) else { return }
         insightsCast = people
     }
 
@@ -6581,12 +6600,9 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
     func loadInsightsTrivia() async {
         guard !Task.isCancelled else { return }
         let generation = itemGeneration
-        let stops = stopCount
-        func canApplyLoad() -> Bool {
-            generation == itemGeneration && stops == stopCount && !Task.isCancelled
-        }
+        let stops = insightsStopCount
         let tmdbId = await insightsTmdbID()
-        guard canApplyLoad() else { return }
+        guard canApplyInsightsLoad(generation: generation, stops: stops) else { return }
 
         guard let tmdbId else {
             insightsTrivia = nil
@@ -6614,7 +6630,7 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         default:
             primary = await InsightsTriviaClient.shared.movieTriviaResult(tmdbId: tmdbId)
         }
-        guard canApplyLoad() else { return }
+        guard canApplyInsightsLoad(generation: generation, stops: stops) else { return }
 
         var trivia: TitleTrivia?
         if case .found(let t) = primary, !t.isTombstone {
@@ -6629,7 +6645,7 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
                !showTrivia.isTombstone {
                 trivia = showTrivia
             }
-            guard canApplyLoad() else { return }
+            guard canApplyInsightsLoad(generation: generation, stops: stops) else { return }
             // Only a genuine 404 warrants asking the pipeline to generate —
             // a tombstone is a definitive "nothing to share" (never
             // re-request it) and a network failure should retry naturally
@@ -6641,7 +6657,7 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         }
         let suppressed = await InsightsTriviaClient.shared.suppressedFactIDs()
 
-        guard canApplyLoad() else { return }
+        guard canApplyInsightsLoad(generation: generation, stops: stops) else { return }
         insightsTrivia = trivia
         suppressedTriviaIDs = suppressed
     }
@@ -6656,30 +6672,24 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
             return await InsightsShowIDResolver.shared.resolve(await resolveShowExternalIDs())
         }
         if let id = metadata.tmdbId { return id }
-        return await fullPlexItemMetadata()?.tmdbId
+        return await insightsFullMetadata()?.tmdbId
     }
 
-    /// Shares in-flight and successful full metadata reads between playback and Insights.
-    private var fullPlexItemMetadataTask: (generation: Int, task: Task<PlexMetadata?, Never>)?
+    /// One full-metadata fetch per item, shared by the cast and trivia loads.
+    private var insightsFullMetadataTask: (generation: Int, task: Task<PlexMetadata?, Never>)?
 
-    private func fullPlexItemMetadata() async -> PlexMetadata? {
+    private func insightsFullMetadata() async -> PlexMetadata? {
         guard !Task.isCancelled, case .plex = source, let key = metadata.ratingKey else { return nil }
-        if let cached = fullPlexItemMetadataTask, cached.generation == itemGeneration {
+        let generation = itemGeneration
+        if let cached = insightsFullMetadataTask, cached.generation == generation {
             return await cached.task.value
         }
-        fullPlexItemMetadataTask?.task.cancel()
         let (url, token) = (serverURL, authToken)
         let fetch = plexMetadataFetch
-        let task = Task<PlexMetadata?, Never> {
-            guard !Task.isCancelled else { return nil }
-            let result = try? await fetch(url, token, key)
-            return Task.isCancelled ? nil : result
-        }
-        fullPlexItemMetadataTask = (itemGeneration, task)
+        let task = Task { try? await fetch(url, token, key) }
+        insightsFullMetadataTask = (generation, task)
         let result = await task.value
-        if result == nil, fullPlexItemMetadataTask?.task == task {
-            fullPlexItemMetadataTask = nil
-        }
+        if result == nil, insightsFullMetadataTask?.task == task { insightsFullMetadataTask = nil }
         return result
     }
 
@@ -6698,7 +6708,7 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         if let cached = plexShow, cached.key == key { return await cached.task.value }
         plexShow?.task.cancel()
         let (url, token) = (serverURL, authToken)
-        let fetch = plexMetadataLookup
+        let fetch = plexMetadataFetch
         let task = Task<PlexMetadata?, Never> {
             guard !Task.isCancelled else { return nil }
             let result = try? await fetch(url, token, key)
@@ -6805,7 +6815,7 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
                 }
                 if case .found(let t) = result {
                     await MainActor.run {
-                        guard self.itemGeneration == generation else { return }
+                        guard !Task.isCancelled, self.itemGeneration == generation else { return }
                         if !t.isTombstone { self.insightsTrivia = t }
                     }
                     return // covered or tombstone: done either way
@@ -7809,7 +7819,7 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         insightsRecheckTask?.cancel()
         providerShow?.task.cancel()
         plexShow?.task.cancel()
-        fullPlexItemMetadataTask?.task.cancel()
+        insightsFullMetadataTask?.task.cancel()
         if let observer = appBackgroundObserver {
             NotificationCenter.default.removeObserver(observer)
         }

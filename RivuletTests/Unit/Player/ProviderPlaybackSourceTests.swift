@@ -767,22 +767,22 @@ struct ProviderPlayerDeliveryTests {
     }
 
     @Test(arguments: [false, true])
-    func plexInfoAndInsightsShareSeriesMetadata(opensInsightsFirst: Bool) async {
+    func plexInfoAndInsightsShareFullSeriesMetadata(opensInsightsFirst: Bool) async {
         var episode = PlexMetadata(ratingKey: "episode", type: "episode")
         episode.grandparentRatingKey = "show"
         var show = PlexMetadata(ratingKey: "show", type: "show")
         show.Genre = [PlexTag(tag: "Drama")]
         show.Role = [PlexRole(tag: "Series Lead", role: "Detective")]
         let vm = UniversalPlayerViewModel(metadata: episode, serverURL: "http://plex.local", authToken: "t")
-        var seriesRequests: [String] = []
+        var plainRequests: [String] = []
         var fullRequests: [String] = []
         vm.plexMetadataLookup = { _, _, key in
-            seriesRequests.append(key)
+            plainRequests.append(key)
             return show
         }
         vm.plexMetadataFetch = { _, _, key in
             fullRequests.append(key)
-            return episode
+            return key == "show" ? show : episode
         }
 
         if opensInsightsFirst { await vm.loadInsightsCast() }
@@ -790,8 +790,8 @@ struct ProviderPlayerDeliveryTests {
         if !opensInsightsFirst { await vm.loadInsightsCast() }
 
         #expect(vm.insightsCast.map(\.name) == ["Series Lead"])
-        #expect(seriesRequests == ["show"])
-        #expect(fullRequests == ["episode"])
+        #expect(plainRequests.isEmpty)
+        #expect(fullRequests.sorted() == ["episode", "show"])
     }
 
     enum SeriesLoad: CaseIterable {
@@ -833,6 +833,59 @@ struct ProviderPlayerDeliveryTests {
         if load == .trivia { #expect(vm.insightsTrivia?.id == initialTrivia.id) }
     }
 
+    @Test
+    func retryingPlaybackKeepsThePendingInsightsCastLookup() async throws {
+        let provider = StubMediaProvider(id: "jellyfin:srv", kind: .jellyfin)
+        let gate = PlayerResultGate<MediaItemDetail>()
+        let lead = MediaPerson(id: "lead", name: "Series Lead", role: nil, imageURL: nil, providerID: provider.id)
+        let show = detail(JellyfinFixtures.mediaItem("show", kind: .show), cast: [lead])
+        defer { gate.resolve(show) }
+        provider.detailResultFor = { _ in await gate.wait() }
+        let vm = makePlayer(provider, item: episode("e1", number: 1))
+        let pendingCast = Task { await vm.loadInsightsCast() }
+        try await gate.waitUntilRequested()
+
+        await vm.retryPlayback()
+        gate.resolve(show)
+        await pendingCast.value
+
+        #expect(vm.insightsCast == [lead])
+        #expect(provider.playbackCalls.filter { $0 == "detail(show)" } == ["detail(show)"])
+        vm.stopPlayback()
+    }
+
+    @Test
+    func infoPaneClosesWhenPlaybackAdvancesToAnotherEpisode() async throws {
+        let provider = StubMediaProvider(id: "jellyfin:srv", kind: .jellyfin)
+        let current = episode("e1", number: 1)
+        let next = episode("e2", number: 2)
+        provider.childrenByParent["season"] = [current, next]
+        provider.detailResult = detail(next)
+        let playable = MediaSource(id: source.id, container: "mkv", duration: 100, bitrate: nil, fileSize: nil,
+                                   fileName: nil, videoResolution: nil, videoTracks: [], audioTracks: [], subtitleTracks: [],
+                                   streamKind: .directPlay, streamURL: URL(fileURLWithPath: "/episode.mkv"))
+        provider.streamResult = StreamInfo(source: playable, playSessionID: nil, trackInfoAvailable: true)
+        let vm = makePlayer(provider, item: current)
+        defer { vm.stopPlayback() }
+        vm.playbackRouteStart = { vm, _, _ in vm.updatePlaybackState(.playing) }
+        let controller = PlayerContainerViewController(rootView: Color.black, viewModel: vm,
+                                                       inputCoordinator: PlaybackInputCoordinator())
+        controller.view.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        controller.view.layoutIfNeeded()
+        let rail = try #require(controller.view.subviews.compactMap { $0 as? PlayerRailView }.first)
+        rail.alpha = 1
+        rail.infoButton.onPress?()
+        let panel = try #require(controller.view.subviews.compactMap { $0 as? PlayerRailPanelView }.last)
+        try #require(panel.isUserInteractionEnabled)
+
+        await vm.loadUpNextEpisodes()
+        await vm.playEpisode(ProviderPlaybackMetadata.listing(item: next))
+
+        try #require(vm.metadata.ratingKey == "e2")
+        try #require(vm.playbackState == .playing)
+        try await waitForPlayerCondition { panel.superview == nil }
+    }
+
     enum SubtitleSearchNavigation: CaseIterable {
         case stayOnMenu, closeMenu, changeEpisode, openStyle, returnFromStyle
     }
@@ -858,6 +911,7 @@ struct ProviderPlayerDeliveryTests {
         let row = try #require(rows(in: panel).first { $0.row.title == searchTitle })
         let pending = try #require(controller.searchSubtitles(from: row))
         try await gate.waitUntilRequested()
+        #expect(controller.searchSubtitles(from: row) == nil)
 
         switch navigation {
         case .stayOnMenu:
@@ -875,6 +929,7 @@ struct ProviderPlayerDeliveryTests {
             #expect(await vm.resolvedInfoGenre(for: previousGeneration) == nil)
         case .closeMenu:
             panel.dismissPanel()
+            #expect(row.row.title == searchTitle)
         case .openStyle, .returnFromStyle:
             let style = try #require(rows(in: panel).first { $0.row.title == String(localized: "Style") })
             let openStyle = try #require(style.onTap)
@@ -887,13 +942,29 @@ struct ProviderPlayerDeliveryTests {
 
         let result = SubtitleSearchResult(id: "result", title: "Subtitle result", language: nil, format: nil,
                                           isHearingImpaired: false, isForced: false)
+        if navigation == .returnFromStyle {
+            let retryRow = try #require(rows(in: panel).first { $0.row.title == searchTitle })
+            let retryGate = PlayerResultGate<[SubtitleSearchResult]>()
+            defer { retryGate.resolve([]) }
+            provider.subtitleSearchHandler = { _, _ in await retryGate.wait() }
+            let retry = try #require(controller.searchSubtitles(from: retryRow))
+            try await retryGate.waitUntilRequested()
+            gate.resolve([result])
+            await pending.value
+            #expect(pending.isCancelled)
+            #expect(!rows(in: controller.view).contains { $0.row.title == result.displayTitle })
+            #expect(controller.searchSubtitles(from: retryRow) == nil)
+            retryGate.resolve([])
+            await retry.value
+            #expect(rows(in: controller.view).contains { $0.row.title == String(localized: "No Subtitles Found") })
+            return
+        }
         gate.resolve([result])
         await pending.value
+        #expect(row.row.title == searchTitle)
         #expect(rows(in: controller.view).contains { $0.row.title == result.displayTitle } == (navigation == .stayOnMenu))
         if navigation == .openStyle {
             try #require(panel.contentHandlesMenuPress())
-        }
-        if navigation == .openStyle || navigation == .returnFromStyle {
             let retryRow = try #require(rows(in: panel).first { $0.row.title == searchTitle })
             provider.subtitleSearchHandler = { _, _ in [] }
             let retry = try #require(controller.searchSubtitles(from: retryRow))
@@ -930,9 +1001,9 @@ struct ProviderPlayerDeliveryTests {
         return UniversalPlayerViewModel(providerPlayback: playback, startOffset: nil)
     }
 
-    private func detail(_ item: MediaItem, genres: [String] = []) -> MediaItemDetail {
+    private func detail(_ item: MediaItem, genres: [String] = [], cast: [MediaPerson] = []) -> MediaItemDetail {
         MediaItemDetail(
-            item: item, tagline: nil, genres: genres, studios: [], cast: [], directors: [], writers: [],
+            item: item, tagline: nil, genres: genres, studios: [], cast: cast, directors: [], writers: [],
             chapters: [], mediaSources: [source], trailerURL: nil, contentRating: nil, nextEpisode: nil, collections: [])
     }
 

@@ -67,61 +67,9 @@ struct PlayerMetadataRulesTests {
         #expect(track.subtitleMenuSubtitle == expected)
     }
 
-    @Test
-    func subtitleOrderingRemembersExplicitLanguageAfterTurningSubtitlesOff() throws {
-        let suite = "SubtitleLanguageOrdering.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        let previousDefaults = TrackIntentStore.defaults
-        TrackIntentStore.defaults = defaults
-        defer {
-            TrackIntentStore.defaults = previousDefaults
-            defaults.removePersistentDomain(forName: suite)
-        }
-        let english = MediaTrack(id: 1, name: "English", languageCode: "eng")
-        let simplified = MediaTrack(id: 2, name: "Chinese (Simplified)", languageCode: "chi", languageTag: "zh-Hans")
-        let traditional = MediaTrack(id: 3, name: "Chinese (Traditional)", languageCode: "chi", languageTag: "zh-Hant")
-        TrackIntentStore.subtitleIntent = .track(language: "eng", forced: false, hearingImpaired: false, codec: nil)
-        TrackIntentStore.saveSubtitlePick(traditional, audioLanguage: "eng")
-        #expect(TrackIntentStore.subtitleIntent?.language == "chi")
-        TrackIntentStore.saveSubtitlePick(nil, audioLanguage: "eng")
-
-        #expect(TrackIntentStore.subtitleIntent == SubtitleIntent.off)
-        let ordered = SubtitleLanguageOrdering.ordered(
-            [simplified, english, traditional], preferredLanguages: ["en-US"],
-            recentLanguage: TrackIntentStore.recentSubtitleLanguage, selectedTrackID: nil, lastTrackID: nil)
-        #expect(ordered.map(\.id) == [english.id, traditional.id, simplified.id])
-    }
-
-    @Test
-    func recentSubtitleLanguagePrefersExistingProfileIntentOverDevicePick() throws {
-        let suite = "SubtitleProfileUpgrade.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        let previousDefaults = TrackIntentStore.defaults
-        TrackIntentStore.defaults = defaults
-        defer {
-            TrackIntentStore.defaults = previousDefaults
-            defaults.removePersistentDomain(forName: suite)
-        }
-        TrackIntentStore.saveSubtitlePick(MediaTrack(id: 1, name: "French", languageCode: "fra"), audioLanguage: "eng")
-        let deviceLanguage = TrackIntentStore.recentSubtitleLanguage
-        defaults.set(42, forKey: PlexProfileSession.savedUserIDKey)
-        #expect(TrackIntentStore.recentSubtitleLanguage == deviceLanguage)
-
-        TrackIntentStore.subtitleIntent = .track(language: "fin", forced: false, hearingImpaired: false, codec: nil)
-        #expect(TrackIntentStore.recentSubtitleLanguage == "fin")
-        TrackIntentStore.saveSubtitlePick(nil, audioLanguage: "eng")
-        #expect(TrackIntentStore.subtitleIntent == SubtitleIntent.off)
-        #expect(TrackIntentStore.recentSubtitleLanguage == "fin")
-
-        defaults.set(43, forKey: PlexProfileSession.savedUserIDKey)
-        TrackIntentStore.subtitleIntent = .off
-        #expect(TrackIntentStore.recentSubtitleLanguage == nil)
-        defaults.removeObject(forKey: PlexProfileSession.savedUserIDKey)
-        #expect(TrackIntentStore.recentSubtitleLanguage == deviceLanguage)
-    }
-
-    @Test
-    func subtitleOrderingPromotesSelectedRecentTrackAfterPreferredLanguages() {
+    @Test(arguments: [(5, [3, 5, 4, 2, 1]), (nil, [3, 4, 2, 5, 1])] as [(Int?, [Int])])
+    func subtitleOrderingOnlyPromotesAnActiveSelection(_ input: (Int?, [Int])) {
+        let (selectedTrackID, expected) = input
         let tracks = [
             MediaTrack(id: 1, name: "Generated", languageCode: "en"),
             MediaTrack(id: 2, name: "Finnish forced", languageCode: "fin", isForced: true),
@@ -130,23 +78,38 @@ struct PlayerMetadataRulesTests {
             MediaTrack(id: 5, name: "French", languageCode: "fr"),
         ]
         let ordered = SubtitleLanguageOrdering.ordered(
-            tracks, preferredLanguages: ["en-US"], recentLanguage: "fi",
-            selectedTrackID: 4, lastTrackID: 1)
-        #expect(ordered.map(\.id) == [3, 4, 2, 5, 1])
+            tracks, preferredLanguages: ["en-US"],
+            selectedTrackID: selectedTrackID, lastTrackID: 1)
+        #expect(ordered.map(\.id) == expected)
     }
 
-    @Test
-    func genericCaptionsStayWithThePreferredRegionalLanguage() {
+    @Test(arguments: [("en-GB", [3, 2, 4, 1]), ("en", [2, 4, 3, 1])])
+    func preferredLanguagesKeepTheirRegionalVariants(_ input: (String, [Int])) {
+        let (preference, expected) = input
         let tracks = [
             MediaTrack(id: 1, name: "Finnish", languageCode: "fi"),
             MediaTrack(id: 2, name: "English", languageCode: "en"),
             MediaTrack(id: 3, name: "British English", languageCode: "en-GB"),
+            MediaTrack(id: 4, name: "Australian English", languageCode: "en-AU"),
         ]
         let ordered = SubtitleLanguageOrdering.ordered(
-            tracks, preferredLanguages: ["en-GB"], recentLanguage: "fi",
+            tracks, preferredLanguages: [preference],
             selectedTrackID: 1, lastTrackID: nil)
 
-        #expect(ordered.map(\.id) == [3, 2, 1])
+        #expect(ordered.map(\.id) == expected)
+    }
+
+    @Test(arguments: [true, false])
+    func explicitRegionalSubtitlePreferencesKeepTheirOrder(hasAlternatives: Bool) {
+        let tracks = [
+            MediaTrack(id: 1, name: "Australian English", languageCode: "en-AU"),
+            MediaTrack(id: 2, name: "British English", languageCode: "en-GB"),
+            MediaTrack(id: 3, name: "German", languageCode: "de"),
+            MediaTrack(id: 4, name: "American English", languageCode: "en-US"),
+        ].filter { hasAlternatives || $0.id >= 3 }
+        let ordered = SubtitleLanguageOrdering.ordered(
+            tracks, preferredLanguages: ["en-GB", "de", "en-US"], selectedTrackID: nil, lastTrackID: nil)
+        #expect(ordered.map(\.id) == (hasAlternatives ? [2, 3, 4, 1] : [4, 3]))
     }
 
     @Test(arguments: [false, true], ["zh-Hans", "zh-CN"])
@@ -167,11 +130,11 @@ struct PlayerMetadataRulesTests {
         let preferred = ["zh-Hant", "de"]
 
         let withoutTraditional = SubtitleLanguageOrdering.ordered(
-            tracks, preferredLanguages: preferred, recentLanguage: nil, selectedTrackID: nil, lastTrackID: nil)
+            tracks, preferredLanguages: preferred, selectedTrackID: nil, lastTrackID: nil)
         #expect(withoutTraditional.map(\.id) == [2, 1])
 
         let withTraditional = SubtitleLanguageOrdering.ordered(
-            tracks + [traditional], preferredLanguages: preferred, recentLanguage: nil, selectedTrackID: nil, lastTrackID: nil)
+            tracks + [traditional], preferredLanguages: preferred, selectedTrackID: nil, lastTrackID: nil)
         #expect(withTraditional.map(\.id) == [3, 2, 1])
     }
 }

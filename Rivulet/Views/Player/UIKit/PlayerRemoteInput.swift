@@ -12,6 +12,32 @@
 //
 
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
+
+final class PlayerTouchTapGestureRecognizer: UITapGestureRecognizer {
+    private var touchBeganAt: TimeInterval?
+    private(set) var wasClick = false
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        touchBeganAt = touches.first?.timestamp
+        wasClick = false
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        if let start = touchBeganAt, let end = touches.first?.timestamp, start <= end {
+            wasClick = Self.hasClick(during: start...end,
+                                     clickpadDownAt: RemoteInputHandler.lastClickpadDownAt,
+                                     selectBeganAt: MenuPressInterceptor.lastSelectPressBeganAt)
+        }
+        super.touchesEnded(touches, with: event)
+    }
+
+    static func hasClick(during contact: ClosedRange<TimeInterval>,
+                         clickpadDownAt: TimeInterval, selectBeganAt: TimeInterval) -> Bool {
+        contact.contains(clickpadDownAt) || contact.contains(selectBeganAt)
+    }
+}
 
 /// Where a press that brings the controls up puts focus.
 enum PlayerControlsLanding {
@@ -255,7 +281,7 @@ final class PlayerRemoteInput: NSObject, UIGestureRecognizerDelegate {
         panRecognizer = pan
 
         // Bare tap on the touch surface (no click): shows the timeline.
-        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTouchSurfaceTap))
+        let tap = PlayerTouchTapGestureRecognizer(target: self, action: #selector(handleTouchSurfaceTap(_:)))
         tap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
         // tvOS defaults allowedPressTypes to [.select], which would wait for a click.
         tap.allowedPressTypes = []
@@ -562,14 +588,13 @@ final class PlayerRemoteInput: NSObject, UIGestureRecognizerDelegate {
         }
     }
 
-    /// Select with nothing else focused toggles playback and brings the controls up
-    /// on the scrubber, as AVKit's click does (#410); a touch-surface tap only shows them.
+    /// Select with nothing else focused toggles playback and lands on the scrubber if the controls are visible.
     private func selectFromContent() {
         guard let host, !host.playbackFailed else { return }
         host.animatePlaybackToggle {
             coordinator.handle(action: .playPause, source: .irPress)
         }
-        host.focusControls(on: .scrubber)
+        if host.controlsVisible { host.focusControls(on: .scrubber) }
     }
 
     // MARK: - Menu
@@ -680,8 +705,9 @@ final class PlayerRemoteInput: NSObject, UIGestureRecognizerDelegate {
             && !host.descriptionUp
     }
 
-    @objc private func handleTouchSurfaceTap() {
+    @objc private func handleTouchSurfaceTap(_ tap: PlayerTouchTapGestureRecognizer) {
         guard let host, touchSurfaceTapAllowed else { return }
+        guard host.controlsVisible || !tap.wasClick else { return }
 
         // With the controls up, a bare tap (not a click) cycles the bar
         // between play time and the clock.

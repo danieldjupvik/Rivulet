@@ -84,7 +84,7 @@ final class CardTrackListView: UIView, RailPanelMenuHandling {
     /// AVKit's Language submenu: the tracks, one level in from On and Off. Empty: tracks list in place.
     private let languageTracks: [MediaTrack]
     private let subtitleOnTrackId: Int?
-    private let recentSubtitleLanguage: (() -> String?)?
+    private let preferredSubtitleLanguages: [String]?
     private var selectedLanguageTrackId: Int?
     private var updatedTrackSubtitles: [Int: String] = [:]
     private var showsLanguages = false
@@ -121,7 +121,7 @@ final class CardTrackListView: UIView, RailPanelMenuHandling {
     /// AVKit's subtitles menu: On and Off, then Language (the tracks) and Style one level in.
     /// `onTrackId` is what On turns on; nil leaves only Off.
     static func subtitleMenu(tracks: [MediaTrack], selectedTrackId: Int?, onTrackId: Int?,
-                             recentSubtitleLanguage: (() -> String?)? = nil,
+                             preferredLanguages: [String]? = nil,
                              actions: [CardActionConfig] = [], steppers: [CardStepperConfig] = [],
                              onSelect: @escaping (Int?) -> Void) -> CardTrackListView {
         let rows = [Row(title: String(localized: "Off"), subtitle: nil, trackId: nil, isSelected: selectedTrackId == nil)]
@@ -129,7 +129,7 @@ final class CardTrackListView: UIView, RailPanelMenuHandling {
                                  choices: [CardChoiceConfig.captionStyle()].compactMap { $0 },
                                  steppers: steppers, languageTracks: onTrackId == nil ? [] : tracks,
                                  subtitleOnTrackId: onTrackId, selectedLanguageTrackId: selectedTrackId,
-                                 recentSubtitleLanguage: recentSubtitleLanguage,
+                                 preferredSubtitleLanguages: preferredLanguages,
                                  onSelect: onSelect)
     }
 
@@ -158,13 +158,14 @@ final class CardTrackListView: UIView, RailPanelMenuHandling {
     init(header: String, rows: [Row], actions: [CardActionConfig] = [], choices: [CardChoiceConfig] = [],
          toggles: [CardToggleConfig] = [], steppers: [CardStepperConfig] = [],
          trackHeader: String? = nil, languageTracks: [MediaTrack] = [], subtitleOnTrackId: Int? = nil,
-         selectedLanguageTrackId: Int? = nil, recentSubtitleLanguage: (() -> String?)? = nil,
+         selectedLanguageTrackId: Int? = nil,
+         preferredSubtitleLanguages: [String]? = nil,
          onSelect: @escaping (Int?) -> Void) {
         self.rows = rows
         self.languageTracks = languageTracks
         self.subtitleOnTrackId = subtitleOnTrackId
         self.selectedLanguageTrackId = selectedLanguageTrackId
-        self.recentSubtitleLanguage = recentSubtitleLanguage
+        self.preferredSubtitleLanguages = preferredSubtitleLanguages
         self.trackHeader = trackHeader
         self.actions = actions
         self.choices = choices
@@ -390,10 +391,9 @@ final class CardTrackListView: UIView, RailPanelMenuHandling {
     }
 
     private func orderedLanguageTracks() -> [MediaTrack] {
-        guard let recentSubtitleLanguage else { return languageTracks }
+        guard let preferredSubtitleLanguages else { return languageTracks }
         return SubtitleLanguageOrdering.ordered(
-            languageTracks, preferredLanguages: Locale.preferredLanguages,
-            recentLanguage: recentSubtitleLanguage(), selectedTrackID: selectedLanguageTrackId,
+            languageTracks, preferredLanguages: preferredSubtitleLanguages, selectedTrackID: selectedLanguageTrackId,
             lastTrackID: UniversalPlayerViewModel.generatedSubtitleId)
     }
 

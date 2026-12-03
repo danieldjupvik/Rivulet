@@ -63,7 +63,7 @@ final class PlayerInfoCardView: UIView {
         var fallbackPosterURLs: [URL] = []
         var episodeLabel: String? = nil
         var ageRating: String? = nil
-        var reviewRating: MediaRating? = nil
+        var reviewRatings: [MediaRating] = []
     }
 
     enum Metrics {
@@ -146,8 +146,8 @@ final class PlayerInfoCardView: UIView {
         metadataLabel.textColor = .white
         meta.addArrangedSubview(metadataLabel)
         meta.setCustomSpacing(15, after: metadataLabel)
-        if let rating = content.reviewRating {
-            meta.addArrangedSubview(MediaDetailChromeView.scoreView(rating, alpha: 1))
+        if let score = MediaDetailChromeView.scoreAndAgeViews(ratings: content.reviewRatings, age: nil, alpha: 1).first {
+            meta.addArrangedSubview(score)
         }
         for badge in content.badges {
             meta.addArrangedSubview(PlayerInfoBadgeView(text: badge, filled: MediaSource.filledBadges.contains(badge)))
@@ -585,7 +585,7 @@ final class PlaybackOptionsPaneView: UIView {
             stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
         ])
         for list in lists {
-            let card = UIVisualEffectView(effect: TransportControlButton.glassEffect())
+            let card = UIVisualEffectView(effect: makeVODCardGlassEffect())
             card.clipsToBounds = true
             card.layer.cornerRadius = 48
             card.layer.cornerCurve = .continuous

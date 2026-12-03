@@ -87,33 +87,33 @@ struct PlayerInfoCardLayoutTests {
         #expect(wasCancelled == true)
     }
 
-    @Test(arguments: [false, true])
-    func infoShowsTheScoreFromPlaybackMetadata(firstRequestFails: Bool) async throws {
-        let listing = PlexMetadata(ratingKey: "movie", type: "movie", title: "Movie")
+    @Test
+    func infoUsesScoresFromOrdinaryPlaybackMetadata() async throws {
+        var listing = PlexMetadata(ratingKey: "movie", type: "movie", title: "Movie")
+        listing.Rating = [PlexRatingEntry(image: "imdb://image.rating", value: 8, type: "audience")]
         var detail = listing
-        detail.Rating = [PlexRatingEntry(image: "rottentomatoes://image.rating.ripe", value: 9, type: "critic")]
-        detail.Role = [PlexRole(tag: "Lead Actor")]
-        let vm = UniversalPlayerViewModel(metadata: listing, serverURL: "http://plex.local", authToken: "t")
-        var requests: [String] = []
-        vm.plexMetadataFetch = { _, _, key in
-            requests.append(key)
-            if firstRequestFails, requests.count == 1 { throw URLError(.timedOut) }
-            return detail
-        }
+        detail.Rating = [
+            PlexRatingEntry(image: "rottentomatoes://image.rating.ripe", value: 9, type: "critic"),
+            PlexRatingEntry(image: "imdb://image.rating", value: 7, type: "audience"),
+        ]
+        let vm = UniversalPlayerViewModel(metadata: listing, serverURL: "http://127.0.0.1:9", authToken: "t")
+        defer { vm.stopPlayback() }
+        vm.playbackRouteStart = { _, _, _ in throw CancellationError() }
+        vm.plexTranscodeStop = { _, _, _ in }
+        vm.plexPlaybackRefresh = {}
+        vm.plexMetadataFetch = { _, _, _ in detail }
 
-        await vm.loadPlexPlaybackMetadata()
+        await vm.startPlayback()
+
+        let ratings = PlexMediaMapper.ratings(detail)
+        #expect(vm.infoReviewRatings == ratings)
         let card = PlayerInfoCardView(content: .init(
-            title: "Movie", summary: nil, genre: nil, runtime: nil, badges: ["HD"],
-            layout: .adaptiveArtwork, reviewRating: vm.infoReviewRating))
+            title: "Movie", summary: nil, genre: nil, runtime: nil, badges: [],
+            layout: .adaptiveArtwork, reviewRatings: vm.infoReviewRatings))
         let metadata = try #require(card.subviews.compactMap { $0 as? UIStackView }.first)
         let score = (metadata.arrangedSubviews.dropFirst().first as? UIStackView)?
             .arrangedSubviews.compactMap { ($0 as? UILabel)?.text }.last
-        #expect(score == (firstRequestFails ? nil : "90%"))
-        #expect(requests == ["movie"])
-
-        await vm.loadInsightsCast()
-        #expect(vm.insightsCast.map(\.name) == ["Lead Actor"])
-        #expect(requests == (firstRequestFails ? ["movie", "movie"] : ["movie"]))
+        #expect(score == MediaRating.detailRating(in: ratings)?.badgeText)
     }
 
     @Test
@@ -218,14 +218,6 @@ struct PlayerInfoCardLayoutTests {
         ])
         host.layoutIfNeeded()
         return host
-    }
-
-    private func waitForPlayerCondition(_ predicate: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(2)
-        while !predicate(), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        try #require(predicate())
     }
 
     @Test(arguments: [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge])

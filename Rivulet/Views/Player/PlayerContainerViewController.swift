@@ -49,6 +49,7 @@ class PlayerContainerViewController: UIViewController {
     private weak var subtitleList: CardTrackListView?
     private var generatedSubtitleProgress: AnyCancellable?
     private var subtitleSearch: (generation: Int, task: Task<Void, Never>)?
+    private weak var subtitleSearchRow: CardTrackRowButton?
     private var settingsMenuSwipeBinding: DirectionalInputBinding?
     private var settingsMenuSwitchOffset: CGFloat?
     private var lastSettingsMenuSwitchGesture: Int?
@@ -183,7 +184,6 @@ class PlayerContainerViewController: UIViewController {
 
         if let vm = viewModel {
             chromeScrim.isUserInteractionEnabled = false
-            vm.hasDescriptionOverlay = { [weak self] in self?.descriptionOverlay != nil }
 
             let railView = PlayerRailView(controlGlassEffect: UIGlassEffect(style: .regular))
             let bar = PlayerProgressBarView()
@@ -607,7 +607,8 @@ class PlayerContainerViewController: UIViewController {
                 self.rail?.rememberPaneEntry(nil)
                 self.progressBar?.resetFilmstrip()
                 if let vm { self.applyRailMetadata(vm: vm) }
-                if self.openPaneTab == .details || (self.openPaneTab == .upNext && vm?.playQueue != nil) {
+                if self.openPaneTab == .info || self.openPaneTab == .details
+                    || (self.openPaneTab == .upNext && vm?.playQueue != nil) {
                     self.activeRailPanel?.dismissPanel()
                 }
             }
@@ -925,7 +926,7 @@ class PlayerContainerViewController: UIViewController {
             let list = CardTrackListView.subtitleMenu(
                     tracks: vm.subtitleMenuTracks,
                     selectedTrackId: vm.chosenSubtitleTrackId, onTrackId: vm.subtitleOnTrackId,
-                    recentSubtitleLanguage: { TrackIntentStore.recentSubtitleLanguage },
+                    preferredLanguages: Locale.preferredLanguages,
                     actions: [searchAction].compactMap { $0 },
                     steppers: [
                         // Delay: sticky per movie/episode (ratingKey).
@@ -1154,7 +1155,13 @@ class PlayerContainerViewController: UIViewController {
 
     private func cancelSubtitleSearch() {
         subtitleSearch?.task.cancel()
+        clearSubtitleSearch()
+    }
+
+    private func clearSubtitleSearch() {
         subtitleSearch = nil
+        subtitleSearchRow?.setTitle(String(localized: "Search for Subtitles"))
+        subtitleSearchRow = nil
     }
 
     @discardableResult
@@ -1162,17 +1169,17 @@ class PlayerContainerViewController: UIViewController {
         guard let vm = viewModel, let origin = activeRailPanel, origin.isUserInteractionEnabled,
               row.isDescendant(of: origin) else { return nil }
         let generation = vm.itemGeneration
-        guard subtitleSearch?.generation != generation else { return nil }
+        guard subtitleSearch?.generation != generation || subtitleSearchRow !== row else { return nil }
         cancelSubtitleSearch()
         row.setTitle(String(localized: "Searching…"))
+        subtitleSearchRow = row
         let task = Task { [weak self, weak vm, weak origin, weak row] in
             guard !Task.isCancelled else { return }
             let results = try? await vm?.searchSubtitles()
             guard let self, !Task.isCancelled else { return }
-            self.subtitleSearch = nil
+            self.clearSubtitleSearch()
             guard vm?.itemGeneration == generation, let origin, self.activeRailPanel === origin,
                   origin.isUserInteractionEnabled, let row, row.isDescendant(of: origin) else { return }
-            row.setTitle(String(localized: "Search for Subtitles"))
             self.presentSubtitleSearchResults(results, generation: generation)
         }
         subtitleSearch = (generation, task)
@@ -1378,7 +1385,7 @@ class PlayerContainerViewController: UIViewController {
                 fallbackPosterURLs: Array(artwork.dropFirst()),
                 episodeLabel: episodeLabel,
                 ageRating: meta.displayContentRating,
-                reviewRating: vm.infoReviewRating), loadGenre: meta.type == "episode" ? { [weak vm] in
+                reviewRatings: vm.infoReviewRatings), loadGenre: meta.type == "episode" ? { [weak vm] in
                     await vm?.resolvedInfoGenre(for: generation)
                 } : nil)
             card.onFromBeginning = { [weak self, weak vm] in
@@ -2243,7 +2250,10 @@ extension PlayerContainerViewController: PlayerRemoteInputHost {
     var descriptionUp: Bool { descriptionOverlay != nil }
     var controlsVisible: Bool { viewModel?.showControls ?? false }
     var controlsFocusActive: Bool { viewModel?.controlsFocusActive ?? false }
-    var controlsOwnFocus: Bool { viewModel?.controlsOwnRemoteInput ?? false }
+    var controlsOwnFocus: Bool {
+        guard let vm = viewModel else { return false }
+        return vm.controlsFocusActive || vm.isRailPanelOpen || descriptionUp
+    }
     var scrubberFocused: Bool { scrubberProxy?.isFocused == true }
     var scrubberOwnsFocus: Bool { viewModel?.scrubberOwnsFocus ?? false }
     var panelOwnsPresses: Bool { activeRailPanel?.window != nil }
