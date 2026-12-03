@@ -207,8 +207,13 @@ struct PlayerInfoCardLayoutTests {
         #expect(cue.isHidden == false)
     }
 
-    private func layout(_ card: PlayerInfoCardView, width: CGFloat = 1760) -> UIView {
+    @discardableResult
+    private func layout(_ card: PlayerInfoCardView, width: CGFloat = 1760,
+                        contentSizeCategory: UIContentSizeCategory? = nil) -> UIView {
         let host = UIView(frame: CGRect(x: 0, y: 0, width: width, height: 600))
+        if let contentSizeCategory {
+            host.traitOverrides.preferredContentSizeCategory = contentSizeCategory
+        }
         card.translatesAutoresizingMaskIntoConstraints = false
         host.addSubview(card)
         NSLayoutConstraint.activate([
@@ -216,14 +221,15 @@ struct PlayerInfoCardLayoutTests {
             card.leadingAnchor.constraint(equalTo: host.leadingAnchor),
             card.trailingAnchor.constraint(equalTo: host.trailingAnchor),
         ])
+        if contentSizeCategory != nil {
+            host.updateTraitsIfNeeded()
+        }
         host.layoutIfNeeded()
         return host
     }
 
     @Test(arguments: [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge])
     func summaryFitsItsLineLimitAboveMetadata(_ category: UIContentSizeCategory) throws {
-        let host = UIView(frame: CGRect(x: 0, y: 0, width: 1760, height: 600))
-        host.traitOverrides.preferredContentSizeCategory = category
         let card = PlayerInfoCardView(content: .init(
             title: "Movie",
             summary: String(repeating: "A long movie summary for the player. ", count: 50),
@@ -231,15 +237,7 @@ struct PlayerInfoCardLayoutTests {
             runtime: nil,
             badges: [],
             layout: .adaptiveArtwork))
-        card.translatesAutoresizingMaskIntoConstraints = false
-        host.addSubview(card)
-        NSLayoutConstraint.activate([
-            card.topAnchor.constraint(equalTo: host.topAnchor),
-            card.leadingAnchor.constraint(equalTo: host.leadingAnchor),
-            card.trailingAnchor.constraint(equalTo: host.trailingAnchor),
-        ])
-        host.updateTraitsIfNeeded()
-        host.layoutIfNeeded()
+        layout(card, contentSizeCategory: category)
 
         let summary = try #require(card.subviews.compactMap { $0 as? PlayerSummaryButton }.first)
         let text = try #require(summary.subviews.compactMap { $0 as? PlayerSummaryTextView }.first)

@@ -1064,12 +1064,8 @@ private final class PlayerResultGate<Value: Sendable> {
         return await withCheckedContinuation { continuation = $0 }
     }
 
-    func waitUntilRequested() async throws {
-        let deadline = ContinuousClock.now + .seconds(2)
-        while continuation == nil, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        try #require(continuation != nil)
+    func waitUntilRequested(sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        try await waitForPlayerCondition(sourceLocation: sourceLocation) { continuation != nil }
     }
 
     func resolve(_ value: Value) {
