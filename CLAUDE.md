@@ -270,7 +270,7 @@ retroactive conformance.
 
 ### Mac app (native, `RivuletMac/`)
 
-Scheme `Rivulet Mac`, macOS 26+, SwiftUI + AppKit, sandboxed. Same parity rule
+Scheme `Rivulet Mac`, macOS 27+ (App Attest, so Discover, needs 27 on a Mac), SwiftUI + AppKit, sandboxed. Same parity rule
 as the other apps (no Downloads). It reads the same `RivuletCore/Client`
 stores as iOS; only `RivuletMac/Player/AetherPlayer.swift` imports AetherEngine
 (a third adapter, so a mapping fix lands in three files until it moves to core).
@@ -892,7 +892,9 @@ repaint.** `PlexDataStore.pollContinueWatching` (the selected Plex server, plus
 `ServerDataStore.refreshContinueWatching` for the others) runs every 30 s, at 2, 5,
 13 and 28 s after playback, when the player starts to close, and when the sidebar
 opens, a detail page closes, Home appears or the app comes forward (one fetch per
-10 s for those). iOS and Mac: `BrowseStore.refreshContinueWatching`. Project Home
+10 s for those). Polling is off while a player is open, and the TV button leaves it open, so
+`refreshTopShelfBehindPlayer` fetches once on the way to the background or Top Shelf stays
+as it was before that title. iOS and Mac: `BrowseStore.refreshContinueWatching`. Project Home
 before Top Shelf and never await `TopShelfFeed.refresh()` in a fetch: it composes up
 to ten cards with artwork downloads and a Vision pass each, and the row used to wait
 on that. These fetches overlap, and `AnswerOrder` (RivuletCore) decides which answer
@@ -1331,7 +1333,7 @@ xcodebuild test -scheme Rivulet -destination 'platform=tvOS Simulator,name=Apple
 
 Most tests live in `RivuletTests/Unit/` (mirrors `Rivulet/` roughly by feature — Parsers, Playback, Player, Preferences, Services, Siri, etc.), with shared fixtures/mocks in `RivuletTests/Fixtures/`, `RivuletTests/Helpers/`, `RivuletTests/Mocks/`. A few sit at the `RivuletTests/` root (`PlexDeviceDecodingTests.swift`).
 
-**Building requires full Xcode** (not just Command Line Tools) since it's tvOS. There is still no CI test run — run tests locally. CI is split across two systems: `codemagic.yaml` archives and publishes to TestFlight on tag push (one `vX.Y.Z-<build>` tag starts the tvOS, iOS and macOS workflows; tvOS and iOS IPAs attach to one GitHub release as `Rivulet.ipa` and `Rivulet-iOS.ipa`), and `.github/workflows/` holds the SwiftLint gate, two Claude review/mention bots, an Aether pin guard, and three build checks (`build-ios.yml`, `build-mac.yml`, `build-tvos-core.yml`). The build checks are manual (`workflow_dispatch`) since 2026-11-30: the hosted `xcode-27` runner was often not acquired in time and failed runs that never built. So a change to `RivuletCore/**` or the project file must be built locally for all three apps before it merges. Signing and archives stay on Codemagic.
+**Building requires full Xcode** (not just Command Line Tools) since it's tvOS. There is still no CI test run — run tests locally. CI is split across two systems: `codemagic.yaml` archives and publishes to TestFlight on tag push (one `vX.Y.Z-<build>` tag starts the tvOS, iOS and macOS workflows; tvOS and iOS IPAs attach to one GitHub release as `Rivulet.ipa` and `Rivulet-iOS.ipa`), and `.github/workflows/` holds the SwiftLint gate, two Claude review/mention bots, an Aether pin guard, and three build checks (`build-ios.yml`, `build-mac.yml`, `build-tvos-core.yml`). The build checks are manual (`workflow_dispatch`) since 2026-11-30: the hosted `xcode-27` runner was often not acquired in time and failed runs that never built. So a change to `RivuletCore/**` or the project file must be built locally for all three apps before it merges. `build-your-own.yml` is for users: it builds an unsigned tvOS IPA with the self-build options in their fork, and refuses to run in this repo. Signing and archives stay on Codemagic.
 
 **One Xcode everywhere: `codemagic.yaml`'s `xcode:` pin.** Both build checks read it, and it must equal the Xcode you build with locally (27.2 today). When you upgrade local Xcode, bump the pin in the same commit (and the checks' `runs-on` image on a major). The type checker is the reason: a newer compiler accepts expressions an older one gives up on ("unable to type-check this expression in reasonable time"), so a mismatch passes every local build and breaks CI after the push. It happened twice before the pin (`e602163`, the favorites sort in `LiveTVDataStore`).
 
@@ -1488,6 +1490,10 @@ actor, director, genre and collection hubs (`PlexHubSearch`). An item with `reas
 or `director` matched a person, not its title, and episodes of a matching show come back
 too, so the title rows filter both.
 
+**Never send `directPlay=1` to `start.m3u8`.** PMS decides on direct play, then refuses the
+transcode session with 400 (measured on 1.43.5). `directPlay=0&directStream=1` copies the
+video, Dolby Vision included, after a `/decision` with the same parameters.
+
 **Hub items are not full metadata.** `/hubs/continueWatching` sends the `Guid`
 array only with `includeGuids=1` (which `continueWatchingURL` sends), and only three `Role` entries. Anything keyed on external
 ids or the full cast reads `getFullMetadata` first, as Insights does
@@ -1535,7 +1541,15 @@ Channels without a direct stream URL go through a three-step, server-authoritati
    `PlexLiveTVChannel.universalLiveQueryItems`. `mdeDecisionCode == 1000` → play the
    returned Part key verbatim (raw session HLS, teletext/mp2 intact — load it with
    `forceEngineDemux: true`; AVPlayer can't decode broadcast mp2/teletext). Otherwise →
-   `start.m3u8` with the IDENTICAL param set.
+   `start.m3u8`, which AVPlayer plays. The two legs differ on purpose (#724, measured on
+   PMS 1.43.5):
+   - `subtitles=none` on the direct-play leg. With a subtitle selected (each Plex user's own
+     preference selects one) PMS answers `auto`, `burn` or no value with 400. The raw
+     session keeps its captions either way.
+   - `X-Plex-Incomplete-Segments=1` on the direct-play leg only. It lists half-written
+     segments, and AVPlayer never starts a transcode that has them.
+   - The transcode target lists only codecs AVPlayer plays. PMS copies any listed codec, so
+     `mpeg2video` there hands AVPlayer raw broadcast MPEG-2.
 3. **Keepalive**: PMS releases the grab on a 300s rolling timer. `PlexLiveTimelineKeepalive`
    pings `/:/timeline` every 10s (first ping delayed 3s — an immediate ping spawns a
    duplicate transcode job), `time=0&duration=0&playbackTime={ms}` (avoids the
