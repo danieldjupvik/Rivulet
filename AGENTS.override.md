@@ -34,6 +34,7 @@ Codex loads this file instead of the root AGENTS.md. Before working, also read t
 
 - Do not commit, push, merge, or publish PRs without the user's explicit authorization for that work. A request to investigate or implement alone is not authorization to publish.
 - Integrate changes into fork main through a fork PR by default; do not bypass branch protection. An explicitly requested local commit on main does not authorize a direct push.
+- Include `@coderabbitai ignore` on its own line in the description when opening a fork upstream sync PR.
 - Use concise conventional commit subjects with a lowercase imperative, such as `fix: preserve episode focus`. Do not include Co-Authored-By trailers.
 - Keep fork main integration separate from upstream contribution branches. Base upstream contributions on upstream main; never merge fork main into them, which would expose fork configuration and unrelated changes.
 - Never link or reference upstream contribution PRs in fork PR metadata or commit messages unless the user explicitly requests it. Such references create unwanted upstream timeline entries.
