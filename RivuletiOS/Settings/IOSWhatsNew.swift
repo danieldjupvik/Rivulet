@@ -8,6 +8,19 @@ import SwiftUI
 /// A line starting with "## " is a heading; any other line is a bullet.
 enum IOSChangelog {
     static let entries: [(version: String, lines: [String])] = [
+        ("1.4.1 (139)", [
+            "## Fixes",
+            "Plex Live TV and HDHomeRun channels no longer hang when subtitles are on",
+            "Subtitle and audio names match the right track on AIOStreams servers",
+        ]),
+        ("1.4.0 (138)", [
+            "Remove from Continue Watching, in a title's menu",
+            "Continue Watching refreshes sooner after you watch something",
+            "The delete prompt names the show, season and episode",
+            "## Fixes",
+            "The Home hero no longer shows titles you have deleted or finished",
+            "Turning subtitles off in the player returns to your Foreign Audio setting",
+        ]),
         ("1.4.0 (137)", [
             "A few new surprises are hiding in Rivulet",
             "## Fixes",

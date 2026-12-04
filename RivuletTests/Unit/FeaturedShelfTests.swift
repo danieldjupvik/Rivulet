@@ -468,6 +468,8 @@ struct FeaturedShelfTests {
             cell.configure(item: items[path.item])
             return cell
         }
+        row.tileIdentity = { items[safe: $0]?.ref.itemID }
+        row.liveIdentity = { items[safe: $0]?.ref.itemID }
         row.configure(kind: .featured, realCount: items.count, hasSkeleton: false, contentToken: 1, initialOffset: 0)
         window.makeKeyAndVisible()
         defer { window.restorePreviousWindow() }
