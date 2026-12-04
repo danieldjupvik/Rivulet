@@ -12,6 +12,11 @@ Codex loads this file instead of the root AGENTS.md. Before working, also read t
 2. Identify the requested task and whether it targets the fork or upstream. Choose its branch and base accordingly; do not start unrelated work from the audit notes below.
 3. For syncs, PR updates, or cleanup, verify current remote branch tips, PR status, and merged history. Local tracking refs and dated notes may be stale. Check for maintainer commits before updating a contribution branch; never overwrite them.
 
+## Review verification
+
+- Use the scheme's normal signing from the first simulator test run. For the `Rivulet` tvOS simulator scheme, leave `CODE_SIGNING_ALLOWED` at its default. Setting it to `NO` can cause Keychain access failures in app-hosted tests. Confirm any such failure with normal signing before reporting it as a regression.
+- For routine code reviews, build the affected target when useful and run tests that exercise the changed behavior and its affected callers. Use `-only-testing` to select those tests. Daniel runs the full app suite before committing. Run the full suite during review when Daniel asks for it or when the change has cross-cutting effects that targeted tests cannot cover. Report which checks ran and which findings they support.
+
 ## UIKit and Apple-reference investigations
 
 - Before changing UIKit layout, animation, focus or navigation, read `Docs/UIKIT_FOUNDATIONS.md` and the relevant sections of CLAUDE.md. Consult the maintainer's design/player docs and `rivulet-tvos-uikit` skill when available; report missing resources rather than inventing their guidance. Historical research is evidence to recheck against current code, not a mandate to rewrite the architecture.
