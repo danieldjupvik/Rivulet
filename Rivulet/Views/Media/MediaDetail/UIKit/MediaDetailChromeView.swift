@@ -316,6 +316,7 @@ final class MediaDetailChromeView: UIView {
             // (54pt circle/pill height).
             actionAndCreditsRow.heightAnchor.constraint(greaterThanOrEqualTo: actionButtonsStack.heightAnchor),
 
+            // Credits share the buttons' bottom edge and may grow upward past the row.
             creditsView.trailingAnchor.constraint(equalTo: actionAndCreditsRow.trailingAnchor),
             creditsView.bottomAnchor.constraint(equalTo: actionButtonsStack.bottomAnchor),
 
@@ -625,7 +626,8 @@ final class MediaDetailChromeView: UIView {
         rebuildGenreRow(item: item, detail: detail)
         rebuildQualityRow(item: item, detail: detail)
         renderDescription(item: item, detail: detail)
-        creditsView.setCredits(cast: detail.cast, directors: item.kind == .movie ? detail.directors : [])
+        let showsDirectors = item.kind == .movie || item.kind == .episode
+        creditsView.setCredits(cast: detail.cast, directors: showsDirectors ? detail.directors : [])
         refreshVersionsButton()
     }
 

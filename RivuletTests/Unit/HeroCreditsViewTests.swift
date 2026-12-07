@@ -64,6 +64,37 @@ final class HeroCreditsViewTests: XCTestCase {
         XCTAssertNil(director.text)
     }
 
+    func testSharedEpisodeHeroShowsDirector() async throws {
+        let provider = StubMediaProvider(id: UUID().uuidString)
+        let item = MediaItem(
+            ref: MediaItemRef(providerID: provider.id, itemID: "episode"), kind: .episode, title: "Episode",
+            sortTitle: nil, overview: nil, year: nil, runtime: nil,
+            parentRef: nil, grandparentRef: nil, episodeNumber: 1, seasonNumber: 1, childProgress: nil,
+            userState: MediaUserState(isPlayed: false, viewOffset: 0, isFavorite: false, lastViewedAt: nil),
+            artwork: MediaArtwork(poster: nil, backdrop: nil, thumbnail: nil, logo: nil),
+            parentArtwork: nil, grandparentArtwork: nil)
+        let director = person("Jane Campion")
+        let rating = try XCTUnwrap(MediaRating(8, source: MediaRating.detailSource))
+        provider.detailResult = MediaItemDetail(
+            item: item, tagline: nil, genres: [], studios: [], cast: [], directors: [director], writers: [],
+            chapters: [], mediaSources: [], trailerURL: nil, contentRating: nil, ratings: [rating],
+            nextEpisode: nil, collections: [])
+        MediaProviderRegistry.shared.register(provider)
+        defer { MediaProviderRegistry.shared.unregister(providerID: provider.id) }
+
+        let chrome = MediaDetailChromeView()
+        chrome.item = item
+        let ready = expectation(description: "Episode hero detail loaded")
+        chrome.whenContentReady { ready.fulfill() }
+        await fulfillment(of: [ready], timeout: 3)
+
+        let stack = try XCTUnwrap(chrome.subviews.compactMap { $0 as? UIStackView }.first)
+        let credits = try XCTUnwrap(stack.arrangedSubviews.last?.subviews.compactMap { $0 as? HeroCreditsView }.first)
+        let label = try XCTUnwrap(credits.arrangedSubviews.last as? UILabel)
+        XCTAssertFalse(label.isHidden)
+        XCTAssertEqual(label.text, String(localized: "Director") + " Jane Campion")
+    }
+
     private func person(_ name: String) -> MediaPerson {
         MediaPerson(id: name, name: name, role: nil, imageURL: nil)
     }
