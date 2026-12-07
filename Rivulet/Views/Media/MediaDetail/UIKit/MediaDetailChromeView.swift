@@ -28,6 +28,7 @@ final class MediaDetailChromeView: UIView {
     private static let captionFont = UIFont.systemFont(ofSize: 25, weight: .medium)
     private static let descriptionFont = UIFont.systemFont(ofSize: 23, weight: .medium)
     private static let descriptionAlpha: CGFloat = 0.5
+    /// Apple's synopsis line pitch.
     private static let descriptionLineHeight: CGFloat = 30
 
     private static func paragraphStyle(lineHeight: CGFloat) -> NSParagraphStyle {

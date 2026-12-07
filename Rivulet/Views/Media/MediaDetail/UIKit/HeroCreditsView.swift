@@ -7,6 +7,7 @@ final class HeroCreditsView: UIStackView {
     private static let preferredWidth: CGFloat = 410
     private static let creditFont = UIFont.systemFont(ofSize: 25, weight: .medium)
     private static let paragraphStyle: NSParagraphStyle = {
+        // Apple's Starring line pitch.
         let lineHeight: CGFloat = 32.5
         let style = NSMutableParagraphStyle()
         style.minimumLineHeight = lineHeight
