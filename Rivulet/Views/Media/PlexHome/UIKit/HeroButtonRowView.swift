@@ -73,19 +73,32 @@ final class HeroButtonRowView: UIView {
         }
     }
 
+    var movieResume: MovieResumeDisplay? {
+        didSet {
+            if primaryAction == .play { renderPlayPill() }
+        }
+    }
+
     private func renderPrimaryAction() {
         switch primaryAction {
         case .play:
-            playButton.title = String(localized: "Play")
             playButton.iconImage = UIImage(systemName: "play.fill")
-            playButton.accessibilityLabel = String(localized: "Play")
+            renderPlayPill()
             watchlistButton.isHidden = false
         case .watchlist:
+            playButton.setResumeProgress(nil)
             playButton.title = String(localized: "Watchlist")
             playButton.iconImage = UIImage(systemName: isOnWatchlist ? "bookmark.fill" : "bookmark")
             playButton.accessibilityLabel = String(localized: "Toggle Watchlist")
             watchlistButton.isHidden = true
         }
+    }
+
+    private func renderPlayPill() {
+        let action = movieResume == nil ? String(localized: "Play") : String(localized: "Resume")
+        playButton.setResumeProgress(movieResume)
+        playButton.title = movieResume?.timeLeft ?? action
+        playButton.accessibilityLabel = action
     }
 
     // MARK: - Callbacks
@@ -308,6 +321,66 @@ final class HeroButtonRowView: UIView {
     @objc private func nextTapped() { onNext?() }
 }
 
+@MainActor
+struct MovieResumeDisplay {
+    let fraction: Double
+    let timeLeft: String?
+    var accessibilityValue: String? { timeLeft.map { String(localized: "\($0) left") } }
+
+    init?(movie: MediaItem) {
+        guard movie.kind == .movie, !movie.isMetadataOnly, movie.isInProgress,
+              let fraction = movie.watchProgress, let runtime = movie.runtime else { return nil }
+        self.init(fraction: fraction, remainingSeconds: runtime - movie.userState.viewOffset)
+    }
+
+    init?(movie: PlexMetadata) {
+        guard movie.type == "movie", movie.isInProgress, let fraction = movie.watchProgress,
+              let runtime = movie.duration, let offset = movie.viewOffset else { return nil }
+        self.init(fraction: fraction, remainingSeconds: Double(runtime - offset) / 1000)
+    }
+
+    private init(fraction: Double, remainingSeconds: TimeInterval) {
+        self.fraction = fraction
+        timeLeft = MediaProgressInfoBar.formatSeconds(remainingSeconds)
+    }
+}
+
+final class PlaybackPillProgressView: UIView {
+    static let trackWidth: CGFloat = 50
+    static let trackHeight: CGFloat = 8
+    let fill = UIView()
+    private lazy var fillWidth = fill.widthAnchor.constraint(equalToConstant: 0)
+
+    init(roundedFill: Bool) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        backgroundColor = UIColor.white.withAlphaComponent(0.5)
+        layer.cornerRadius = Self.trackHeight / 2
+        clipsToBounds = true
+        fill.translatesAutoresizingMaskIntoConstraints = false
+        fill.backgroundColor = .white
+        if roundedFill { fill.layer.cornerRadius = Self.trackHeight / 2 }
+        addSubview(fill)
+        let trackWidth = widthAnchor.constraint(equalToConstant: Self.trackWidth)
+        trackWidth.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            trackWidth,
+            heightAnchor.constraint(equalToConstant: Self.trackHeight),
+            fill.leadingAnchor.constraint(equalTo: leadingAnchor),
+            fill.topAnchor.constraint(equalTo: topAnchor),
+            fill.bottomAnchor.constraint(equalTo: bottomAnchor),
+            fillWidth
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setProgress(_ fraction: Double?) {
+        isHidden = fraction == nil
+        fillWidth.constant = Self.trackWidth * CGFloat(fraction ?? 0)
+    }
+}
+
 // MARK: - Pill button (Play)
 
 /// 66pt-tall pill button with an SF Symbol icon + label.
@@ -363,6 +436,7 @@ final class HeroPillButton: UIControl {
     private let strokeLayer = CAShapeLayer()
     private let contentStack = UIStackView()
     private let iconView = UIImageView()
+    private let progressTrack = PlaybackPillProgressView(roundedFill: true)
     private let titleLabel = UILabel()
 
     private let cornerRadius: CGFloat = 33  // height/2 (height=66)
@@ -406,6 +480,8 @@ final class HeroPillButton: UIControl {
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         contentStack.isUserInteractionEnabled = false
         contentStack.addArrangedSubview(iconView)
+        progressTrack.isHidden = true
+        contentStack.addArrangedSubview(progressTrack)
         contentStack.addArrangedSubview(titleLabel)
         addSubview(contentStack)
 
@@ -439,6 +515,11 @@ final class HeroPillButton: UIControl {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func setResumeProgress(_ resume: MovieResumeDisplay?) {
+        progressTrack.setProgress(resume?.fraction)
+        accessibilityValue = resume?.accessibilityValue
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -475,6 +556,8 @@ final class HeroPillButton: UIControl {
             self.strokeLayer.opacity = focused ? 0 : 1
             self.titleLabel.textColor = focused ? .black : .white
             self.iconView.tintColor = focused ? .black : .white
+            self.progressTrack.backgroundColor = (focused ? UIColor.black : .white).withAlphaComponent(0.5)
+            self.progressTrack.fill.backgroundColor = focused ? .black : .white
         }
     }
 

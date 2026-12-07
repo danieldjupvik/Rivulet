@@ -51,6 +51,7 @@ final class HeroOverlayCell: UICollectionViewCell {
     struct MediaItemConfiguration {
         let items: [MediaItem]
         let initialIndex: Int
+        var allowsPlayDuringPaging = false
         let onIndexChanged: (Int, MediaItem, HeroPageDirection) -> Void
         let onPlay: (MediaItem) -> Void
         let onInfo: (MediaItem) -> Void
@@ -75,6 +76,7 @@ final class HeroOverlayCell: UICollectionViewCell {
         overlay.configure(
             mediaItems: config.items,
             initialIndex: config.initialIndex,
+            allowsPlayDuringPaging: config.allowsPlayDuringPaging,
             onIndexChanged: config.onIndexChanged,
             onPlay: config.onPlay,
             onInfo: config.onInfo,
