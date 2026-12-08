@@ -262,6 +262,7 @@ final class ShelfRowCell: UICollectionViewCell {
         rowCollectionView = UICollectionView(frame: bounds, collectionViewLayout: flow)
         rowCollectionView.translatesAutoresizingMaskIntoConstraints = false
         rowCollectionView.backgroundColor = .clear
+        rowCollectionView.contentInsetAdjustmentBehavior = .never
         rowCollectionView.dataSource = self
         rowCollectionView.delegate = self
         // We own the scroll: the engine's focus-scroll is disabled so it can't

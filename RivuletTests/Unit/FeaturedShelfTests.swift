@@ -450,6 +450,32 @@ struct FeaturedShelfTests {
         #expect(inner.isScrollEnabled == false)
     }
 
+    @Test(ExclusiveKeyWindowTrait())
+    func firstFeaturedCardStaysAlignedWhenPreparedRowEntersWindow() throws {
+        let host = UIViewController()
+        let window = try TestKeyWindow(rootViewController: host)
+        let row = ShelfRowCell(frame: CGRect(x: 0, y: 160, width: 1920, height: 808))
+        let inner = try #require(row.rowCollectionView)
+        row.cellProvider = { collection, path in
+            collection.dequeueReusableCell(withReuseIdentifier: FeaturedMediaCell.reuseID, for: path)
+        }
+        row.configure(kind: .featured, realCount: 6, hasSkeleton: false, contentToken: 1, initialOffset: 0)
+
+        host.additionalSafeAreaInsets.left = 80
+        host.view.addSubview(row)
+        window.makeKeyAndVisible()
+        defer { window.restorePreviousWindow() }
+        host.view.layoutIfNeeded()
+        row.layoutIfNeeded()
+        inner.layoutIfNeeded()
+
+        try #require(inner.safeAreaInsets.left > 0)
+        let first = try #require(inner.layoutAttributesForItem(at: IndexPath(item: 0, section: 0)))
+        let firstArtX = inner.convert(first.frame, to: row).midX - MediaRowMetrics.featured.art.width / 2
+        #expect(firstArtX == MediaRowMetrics.rowLeading)
+        #expect(inner.contentOffset.x == 0)
+    }
+
     @Test(ExclusiveKeyWindowTrait(), arguments: [1, 4], [false, true])
     func keepsFocusedMovieWhenFeaturedRowReorders(destination: Int, grows: Bool) async throws {
         let host = UIViewController()
