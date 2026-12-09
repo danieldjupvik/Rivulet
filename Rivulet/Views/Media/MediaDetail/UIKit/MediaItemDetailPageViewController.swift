@@ -582,9 +582,8 @@ final class MediaItemDetailPageViewController: UIViewController {
         showExtras(detail)
         if scrollStage > 0 { setScrollStage(scrollStage) }
         badgeRow.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        for text in detail.primarySource?.detailBadges ?? [] {
-            badgeRow.addArrangedSubview(Self.badge(text, filled: MediaSource.filledBadges.contains(text)))
-        }
+        // Fork only. Keep this hook out of upstream PRs and contributions.
+        ForkDetailBadges.append(detail.primarySource?.detailBadges ?? [], to: badgeRow, alpha: 0.75, fallback: Self.badge)
         addVersionsButton(detail)
     }
 
