@@ -6,6 +6,7 @@
 //  Sizing and placement match AVPlayer's caption rendering.
 
 import Combine
+import MediaAccessibility
 import UIKit
 
 // MARK: - CaptionOverlayView
@@ -18,8 +19,7 @@ final class CaptionOverlayView: UIView {
     var style: CaptionStyle {
         didSet {
             guard style != oldValue else { return }
-            syncASS()
-            rebuildCueViews()
+            refreshPlaybackCaptions()
         }
     }
 
@@ -34,8 +34,7 @@ final class CaptionOverlayView: UIView {
     var assTrack: ASSTrackSource? {
         didSet {
             guard assTrack !== oldValue else { return }
-            syncASS()
-            rebuildCueViews()
+            refreshPlaybackCaptions()
         }
     }
 
@@ -235,6 +234,23 @@ final class CaptionOverlayView: UIView {
         (window?.windowScene?.screen.currentEDRHeadroom ?? 1) > 1.001
     }
     private var bitmapCues: [(view: UIImageView, position: CGRect)] = []
+    private var stylePreviewBox: CaptionBoxView?
+    private weak var stylePreviewMenu: UIView?
+    private var stylePreviewProfile: String?
+    private var requestedStylePreviewSize: CGSize?
+    private var stylePreviewTask: Task<Void, Never>?
+    private var fadingStylePreviewCount = 0
+
+    private var suppressesCaptionsForStylePreview: Bool {
+        stylePreviewBox?.isHidden == false || fadingStylePreviewCount > 0
+    }
+
+    var suppressesPlaybackCaptions = false {
+        didSet {
+            guard suppressesPlaybackCaptions != oldValue else { return }
+            refreshPlaybackCaptions()
+        }
+    }
 
     // MARK: Init
 
@@ -273,16 +289,14 @@ final class CaptionOverlayView: UIView {
         style.allowsContentColor && style.allowsContentFont && style.allowsContentFontSize
     }
 
-    private func syncASS() {
-        assView.track = libassAllowed && !isHidden ? assTrack : nil
+    private var playbackCaptionsEnabled: Bool {
+        !isHidden && !suppressesPlaybackCaptions
     }
 
-    /// Hidden, libass stops too (the content filter reading a track unseen).
     override var isHidden: Bool {
         didSet {
             guard isHidden != oldValue else { return }
-            syncASS()
-            rebuildCueViews()
+            refreshPlaybackCaptions()
         }
     }
 
@@ -293,9 +307,9 @@ final class CaptionOverlayView: UIView {
 
     // MARK: Cue set
 
-    /// Re-applies the current cue set, for a style change that alters how the
-    /// same text draws.
-    private func rebuildCueViews() {
+    private func refreshPlaybackCaptions() {
+        assView.track = libassAllowed && playbackCaptionsEnabled ? assTrack : nil
+        assView.isHidden = suppressesCaptionsForStylePreview
         build(model.activeCues)
     }
 
@@ -305,7 +319,8 @@ final class CaptionOverlayView: UIView {
         textCues.removeAll()
         bitmapCues.removeAll()
 
-        for cue in isHidden ? [] : cues {
+        let showsPlaybackCaptions = playbackCaptionsEnabled && !suppressesCaptionsForStylePreview
+        for cue in showsPlaybackCaptions ? cues : [] {
             switch cue.body {
             case .image(let cgImage, let position):
                 let iv = UIImageView(image: UIImage(cgImage: cgImage))
@@ -337,6 +352,119 @@ final class CaptionOverlayView: UIView {
             }
         }
         setNeedsLayout()
+    }
+
+    @available(tvOS 26.4, *)
+    func showStylePreview(profileID: String, from menu: UIView) {
+        guard stylePreviewMenu !== menu || stylePreviewProfile != profileID else { return }
+        stylePreviewTask?.cancel()
+        stylePreviewMenu = menu
+        stylePreviewProfile = profileID
+        requestedStylePreviewSize = nil
+        setNeedsLayout()
+    }
+
+    func endStylePreview(from menu: UIView) {
+        guard stylePreviewMenu === menu else { return }
+        stylePreviewTask?.cancel()
+        stylePreviewTask = nil
+        stylePreviewMenu = nil
+        stylePreviewProfile = nil
+        replaceStylePreview(with: nil)
+    }
+
+    @available(tvOS 26.4, *)
+    private func layoutStylePreview(in picture: CGRect) {
+        guard let menu = stylePreviewMenu, let profile = stylePreviewProfile,
+              picture.width > 0, picture.height > 0 else { return }
+        let size = bounds.size
+        if requestedStylePreviewSize != size {
+            stylePreviewTask?.cancel()
+            requestedStylePreviewSize = size
+            stylePreviewTask = Task { [weak self] in
+                guard !Task.isCancelled else { return }
+                self?.renderStylePreview(profile: profile, height: size.height)
+            }
+        }
+
+        guard let box = stylePreviewBox else { return }
+        let menuFrame = menu.convert(menu.bounds, to: self)
+        let frame = stylePreviewFrame(for: box, in: picture, avoiding: menuFrame)
+        let wasSuppressingCaptions = suppressesCaptionsForStylePreview
+        if let frame { box.frame = frame }
+        box.isHidden = frame == nil
+        if wasSuppressingCaptions != suppressesCaptionsForStylePreview {
+            refreshPlaybackCaptions()
+        }
+    }
+
+    private func stylePreviewFrame(for box: CaptionBoxView, in picture: CGRect, avoiding menu: CGRect) -> CGRect? {
+        let safeArea = safeAreaLayoutGuide.layoutFrame
+
+        func fit(in area: CGRect, maxWidth: CGFloat, centerY: CGFloat) -> CGRect? {
+            guard maxWidth > 0, area.height > 0 else { return nil }
+            let fitted = box.fittingSize(maxWidth: maxWidth)
+            guard fitted.height > 0, fitted.height <= area.height, fitted.width <= area.width else { return nil }
+            let x = min(max(picture.midX - fitted.width / 2, area.minX), area.maxX - fitted.width)
+            let y = min(max(centerY - fitted.height / 2, area.minY), area.maxY - fitted.height)
+            return CGRect(origin: CGPoint(x: x, y: y), size: fitted)
+        }
+
+        let above = CGRect(x: safeArea.minX, y: safeArea.minY, width: safeArea.width,
+                           height: max(0, min(safeArea.maxY, menu.minY) - safeArea.minY))
+        // AVKit draws the preview 85% down a picture-height layer moved above the menu.
+        if let frame = fit(in: above, maxWidth: min(picture.width, above.width), centerY: menu.minY - picture.height * 0.15) {
+            return frame
+        }
+
+        let sideGap: CGFloat = 12
+        let leftWidth = max(0, min(safeArea.width, menu.minX - sideGap - safeArea.minX))
+        let rightWidth = max(0, min(safeArea.width, safeArea.maxX - menu.maxX - sideGap))
+        let width = max(leftWidth, rightWidth)
+        let side = CGRect(x: leftWidth >= rightWidth ? safeArea.minX : safeArea.maxX - width,
+                          y: safeArea.minY, width: width, height: safeArea.height)
+        return fit(in: side, maxWidth: width, centerY: menu.midY)
+    }
+
+    private func renderStylePreview(profile: String, height: CGFloat) {
+        var appearance = style
+        MACaptionAppearanceExecuteBlockForProfileID(profile as CFString) {
+            appearance = CaptionAppearance.current()
+        }
+        appearance.box = CaptionStyle.Box.builtIn[profile] ?? .edited
+        appearance.isSystemDefault = profile == CaptionAppearance.systemDefaultProfileID
+        let box = CaptionBoxView(body: .text(String(localized: "Subtitles will look like this.")),
+                                 style: appearance, isHDR: displayIsHDR)
+        box.apply(pointSize: Metrics.pointSize(presentationHeight: height, fontScale: appearance.fontScale,
+                                               isSystemDefault: appearance.isSystemDefault))
+        replaceStylePreview(with: box)
+    }
+
+    private func replaceStylePreview(with box: CaptionBoxView?) {
+        let previous = stylePreviewBox
+        let outgoing = previous?.isHidden == false ? previous : nil
+        if outgoing == nil { previous?.removeFromSuperview() }
+        if outgoing != nil { fadingStylePreviewCount += 1 }
+        box?.isHidden = true
+        stylePreviewBox = box
+        if let box {
+            box.alpha = 0
+            addSubview(box)
+            setNeedsLayout()
+            layoutIfNeeded()
+        }
+        guard box != nil || outgoing != nil else { return }
+        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.2,
+                       delay: 0, options: [.beginFromCurrentState, .curveEaseInOut]) {
+            outgoing?.alpha = 0
+            box?.alpha = 1
+        } completion: { [weak self] _ in
+            guard let outgoing else { return }
+            outgoing.removeFromSuperview()
+            guard let self else { return }
+            self.fadingStylePreviewCount -= 1
+            if !self.suppressesCaptionsForStylePreview { self.refreshPlaybackCaptions() }
+        }
     }
 
     // MARK: Geometry
@@ -395,6 +523,11 @@ final class CaptionOverlayView: UIView {
 
     // MARK: Layout
 
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        if stylePreviewProfile != nil { setNeedsLayout() }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let size = bounds.size
@@ -403,6 +536,9 @@ final class CaptionOverlayView: UIView {
         let rect = videoRect(in: size)
         let picture = pictureRect(in: size)
         let pointSize = baseFontSize(in: size)
+        if #available(tvOS 26.4, *), stylePreviewProfile != nil {
+            layoutStylePreview(in: picture)
+        }
 
         // libass draws over the picture only, like the bitmap cues below.
         assView.storageSize = videoSize

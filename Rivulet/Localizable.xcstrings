@@ -12323,6 +12323,9 @@
         }
       }
     },
+    "Manage Styles" : {
+
+    },
     "Manage your Plex, Jellyfin and Emby server connections and user profiles." : {
       "localizations" : {
         "de" : {
@@ -21817,6 +21820,9 @@
           }
         }
       }
+    },
+    "Subtitles will look like this." : {
+
     },
     "Suggestions" : {
       "localizations" : {
