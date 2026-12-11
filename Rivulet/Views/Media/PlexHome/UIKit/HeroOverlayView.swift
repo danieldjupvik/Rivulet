@@ -254,7 +254,9 @@ final class HeroOverlayView: UIView {
     }
 
     private func renderSlide(animated: Bool, manageAlpha: Bool = true, onReady: (() -> Void)? = nil) {
-        guard let item = displayedItem else {
+        let item = displayedItem
+        buttonRow.movieResume = item.flatMap(MovieResumeDisplay.init(movie:))
+        guard let item else {
             slideView.configure(item: nil, serverURL: serverURL, authToken: authToken,
                                 animated: false, manageAlpha: manageAlpha, onReady: onReady)
             return
@@ -308,7 +310,6 @@ final class HeroOverlayView: UIView {
                   self.currentIndex == newIndex else { return }
             self.displayedSwapWorkItem = nil
             self.displayedIndex = newIndex
-            self.buttonRow.setPagingVisible(true)
             // Hold the slide hidden, set the new content + load its logo, and
             // fade in only once the logo is resolved (loaded or absent), so the
             // final logo/text shows from the first frame -- no fallback-text
@@ -321,6 +322,7 @@ final class HeroOverlayView: UIView {
                     self.slideView.alpha = 1
                 }
             }
+            self.buttonRow.setPagingVisible(true)
         }
         displayedSwapWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + HeroPageMotion.metadataDelay, execute: work)
@@ -359,6 +361,11 @@ final class HeroOverlayView: UIView {
 
     private func handlePlay() {
         guard !isResolvingPlay, let item = currentItem else { return }
+        // Auto-advance and manual paging can select a different item before its Play pill fades in.
+        // Ignore Select until the pill switches to that item and starts fading in, even if its logo
+        // is still loading. This keeps the outgoing pill from launching the incoming item.
+        // Next and Previous stay active throughout the swap.
+        guard currentIndex == displayedIndex else { return }
         if let key = item.ratingKey, let cached = resolvedPlayTargets[key] {
             onPlay?(cached)
             return
@@ -458,6 +465,7 @@ final class HeroOverlayView: UIView {
     func configure(
         mediaItems: [MediaItem],
         initialIndex: Int,
+        allowsPlayDuringPaging: Bool = false,
         onIndexChanged: @escaping (Int, MediaItem, HeroPageDirection) -> Void,
         onPlay: @escaping (MediaItem) -> Void,
         onInfo: @escaping (MediaItem) -> Void,
@@ -490,6 +498,7 @@ final class HeroOverlayView: UIView {
         mediaItemOverlay?.onPaged = { [weak self] in self?.updateAutoAdvanceTimer() }
         mediaItemOverlay?.onToggleWatchlist = onToggleWatchlist
         mediaItemOverlay?.badge = badge
+        mediaItemOverlay?.allowsPlayDuringPaging = allowsPlayDuringPaging
         mediaItemOverlay?.configure(
             items: mediaItems,
             initialIndex: initialIndex,
@@ -525,6 +534,8 @@ final class MediaItemHeroOverlayView: UIView {
     private var displayedIndex: Int = 0
     private var displayedSwapWorkItem: DispatchWorkItem?
     private var configurationGeneration = 0
+    var allowsPlayDuringPaging = false
+    private var switchedFromWatchlistToPlay = false
 
     // MARK: - Callbacks
 
@@ -617,6 +628,7 @@ final class MediaItemHeroOverlayView: UIView {
         self.onInfo = onInfo
         self.currentIndex = max(0, min(initialIndex, max(0, items.count - 1)))
         self.displayedIndex = currentIndex
+        switchedFromWatchlistToPlay = false
         buttonRow.setPagingVisible(true, animated: false)
         // First render holds the slide hidden until the logo resolves, so
         // the cold-load hero doesn't show text-then-logo.
@@ -668,6 +680,10 @@ final class MediaItemHeroOverlayView: UIView {
     /// the pill's title/icon and the circle's icon. `canWatchlist` is false
     /// for a slide whose server keeps no watchlist (Jellyfin on a mixed Home).
     func setPrimaryAction(matchedInLibrary: Bool, isOnWatchlist: Bool, canWatchlist: Bool = true) {
+        let isShowingCurrentItem = currentIndex == displayedIndex
+        if matchedInLibrary, isShowingCurrentItem || buttonRow.primaryAction == .watchlist {
+            buttonRow.movieResume = isShowingCurrentItem ? displayedItem.flatMap(MovieResumeDisplay.init(movie:)) : nil
+        }
         buttonRow.primaryAction = matchedInLibrary ? .play : .watchlist
         buttonRow.isOnWatchlist = isOnWatchlist
         self.canWatchlist = canWatchlist
@@ -697,7 +713,9 @@ final class MediaItemHeroOverlayView: UIView {
     }
 
     private func renderSlide(onReady: (() -> Void)? = nil) {
-        guard let item = displayedItem else {
+        let item = displayedItem
+        buttonRow.movieResume = item.flatMap(MovieResumeDisplay.init(movie:))
+        guard let item else {
             slideView.configure(item: nil)
             onReady?()
             return
@@ -716,8 +734,11 @@ final class MediaItemHeroOverlayView: UIView {
 
     private func setCurrentIndex(_ newIndex: Int, direction: HeroPageDirection = .forward) {
         guard newIndex != currentIndex else { return }
+        let wasShowingWatchlist = currentIndex == displayedIndex && buttonRow.primaryAction == .watchlist
         currentIndex = newIndex
         if let item = currentItem { onIndexChanged?(newIndex, item, direction) }
+        switchedFromWatchlistToPlay = wasShowingWatchlist && buttonRow.primaryAction == .play
+        if switchedFromWatchlistToPlay { buttonRow.movieResume = currentItem.flatMap(MovieResumeDisplay.init(movie:)) }
         buttonRow.canAdvance = items.count > 1
         buttonRow.canRetreat = currentIndex > 0
         // Advance the dots NOW, on the press, with the backdrop image.
@@ -735,7 +756,6 @@ final class MediaItemHeroOverlayView: UIView {
                   self.currentIndex == newIndex else { return }
             self.displayedSwapWorkItem = nil
             self.displayedIndex = newIndex
-            self.buttonRow.setPagingVisible(true)
             // Hold the slide hidden and fade in only once the logo is
             // resolved (loaded or absent) — same beat as the PlexMetadata
             // hero, so metadata never pops in ahead of its logo.
@@ -747,6 +767,7 @@ final class MediaItemHeroOverlayView: UIView {
                     self.slideView.alpha = 1
                 }
             }
+            self.buttonRow.setPagingVisible(true)
         }
         displayedSwapWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + HeroPageMotion.metadataDelay, execute: work)
@@ -770,6 +791,9 @@ final class MediaItemHeroOverlayView: UIView {
     private func wireButtons() {
         buttonRow.onPlay = { [weak self] in
             guard let self, let item = self.currentItem else { return }
+            // A Watchlist-to-Play switch already shows the incoming action before the fade.
+            guard self.allowsPlayDuringPaging || self.switchedFromWatchlistToPlay ||
+                    self.currentIndex == self.displayedIndex else { return }
             self.onPlay?(item)
         }
         buttonRow.onInfo = { [weak self] in

@@ -20,8 +20,6 @@ final class MediaDetailChromeView: UIView {
     private static let actionPillWidth: CGFloat = HeroPillButton.pillWidth
     /// The glyph's box: the 30 pt hero box drew 19.5 x 22, Apple's is 23 x 26.
     private static let playGlyphSize: CGFloat = 35.5
-    private static let playProgressTrackWidth: CGFloat = 50
-    private static let playProgressTrackHeight: CGFloat = 8
     /// Apple's description cap: wider on an episode.
     private static let descriptionMaxWidth: CGFloat = 677
     private static let episodeDescriptionMaxWidth: CGFloat = 860
@@ -87,13 +85,10 @@ final class MediaDetailChromeView: UIView {
     /// Preferred focus target for the action row (Play), or nil before detail loads.
     var playFocusable: UIView? { playButton }
 
-    /// Play pill progress fill, held because on a show or season the episode it tracks
-    /// arrives asynchronously. Rebuilt with the pill.
-    private var playProgressFillWidth: NSLayoutConstraint?
     /// The Play pill's title and progress track. Held so `setPlayTarget` can
     /// rewrite them: the pill is built once and only its watch-derived bits change.
     private weak var playTitleLabel: UILabel?
-    private weak var playProgressTrack: UIView?
+    private weak var playProgressTrack: PlaybackPillProgressView?
     private var descriptionMaxWidth: NSLayoutConstraint?
 
     // MARK: - State
@@ -782,6 +777,7 @@ final class MediaDetailChromeView: UIView {
         }
 
         let play = makePlayPill(item: item)
+        playButton = play
         play.onPrimaryAction = { [weak self] in self?.onPlay?() }
         // Movie/episode: the item's own state. Show/season: reads "Play" until
         // the Play target resolves async in `resolvePlayTarget`.
@@ -848,7 +844,6 @@ final class MediaDetailChromeView: UIView {
             }
             actionButtonsStack.addArrangedSubview(goToShow)
         }
-        playButton = play
     }
 
     private var hostViewController: UIViewController? {
@@ -1179,19 +1174,8 @@ final class MediaDetailChromeView: UIView {
         // rule to keep in sync.
         playTitleLabel = titleLabel
 
-        let progressTrack = UIView()
-        progressTrack.translatesAutoresizingMaskIntoConstraints = false
-        progressTrack.backgroundColor = UIColor.white.withAlphaComponent(0.5)
-        progressTrack.layer.cornerRadius = Self.playProgressTrackHeight / 2
-        progressTrack.clipsToBounds = true
+        let progressTrack = PlaybackPillProgressView(roundedFill: item.kind == .movie)
         playProgressTrack = progressTrack
-
-        let progressFill = UIView()
-        progressFill.translatesAutoresizingMaskIntoConstraints = false
-        progressFill.backgroundColor = .white
-        progressTrack.addSubview(progressFill)
-        let fillWidth = progressFill.widthAnchor.constraint(equalToConstant: 0)
-        playProgressFillWidth = fillWidth
 
         // Content is centered in the pill (not leading-anchored) so a pill
         // wider than its content doesn't leave it stranded on the left.
@@ -1205,20 +1189,16 @@ final class MediaDetailChromeView: UIView {
 
         NSLayoutConstraint.activate(Self.pillConstraints(pill, content: contentStack) + [
             playIcon.widthAnchor.constraint(equalToConstant: Self.playGlyphSize),
-            playIcon.heightAnchor.constraint(equalToConstant: Self.playGlyphSize),
-
-            progressTrack.heightAnchor.constraint(equalToConstant: Self.playProgressTrackHeight),
-            progressTrack.widthAnchor.constraint(equalToConstant: Self.playProgressTrackWidth),
-
-            progressFill.leadingAnchor.constraint(equalTo: progressTrack.leadingAnchor),
-            progressFill.topAnchor.constraint(equalTo: progressTrack.topAnchor),
-            progressFill.bottomAnchor.constraint(equalTo: progressTrack.bottomAnchor),
-            fillWidth
+            playIcon.heightAnchor.constraint(equalToConstant: Self.playGlyphSize)
         ])
 
         pill.invertOnFocus = [playIcon, titleLabel]
         pill.invertBackgroundOnFocus = [progressTrack]
-        pill.invertFillOnFocus = [progressFill]
+        pill.invertFillOnFocus = [progressTrack.fill]
+        if item.kind == .movie {
+            pill.isAccessibilityElement = true
+            pill.accessibilityTraits = .button
+        }
         return pill
     }
 
@@ -1240,15 +1220,19 @@ final class MediaDetailChromeView: UIView {
         ]
     }
 
-    /// Point the Play pill at what pressing it would actually play: `target` is
-    /// the hero item for a movie/episode, and the resolved episode for a show.
-    /// The bar shows only while the title says Resume, so the two never disagree.
     private func setPlayTarget(_ target: MediaItem) {
-        let resumes = target.isInProgress
-        playProgressTrack?.isHidden = !resumes
-        playProgressFillWidth?.constant = resumes
-            ? Self.playProgressTrackWidth * CGFloat(target.watchProgress ?? 0) : 0
-        playTitleLabel?.text = EpisodePicker.playTitle(for: target, on: item?.kind ?? target.kind)
+        guard item?.isMetadataOnly != true else { return }
+        let action = EpisodePicker.playTitle(for: target, on: item?.kind ?? target.kind)
+        if target.kind == .movie {
+            let resume = MovieResumeDisplay(movie: target)
+            playProgressTrack?.setProgress(resume?.fraction)
+            playTitleLabel?.text = resume?.timeLeft ?? action
+            playButton?.accessibilityLabel = action
+            playButton?.accessibilityValue = resume?.accessibilityValue
+        } else {
+            playProgressTrack?.setProgress(target.isInProgress ? target.watchProgress : nil)
+            playTitleLabel?.text = action
+        }
     }
 
     private func makeCircleButton(systemImage: String) -> FocusableActionButton {

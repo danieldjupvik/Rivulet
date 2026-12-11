@@ -3330,6 +3330,8 @@ final class PlexHomeViewController: UIViewController {
                 cell.configure(withMediaItems: HeroOverlayCell.MediaItemConfiguration(
                     items: section.heroMediaItems,
                     initialIndex: heroCurrentIndex,
+                    // Discover changes Watchlist to Play when the incoming slide is selected.
+                    allowsPlayDuringPaging: isDiscover,
                     onIndexChanged: { [weak self, weak cell] newIndex, item, direction in
                         guard let self else { return }
                         self.heroCurrentIndex = newIndex

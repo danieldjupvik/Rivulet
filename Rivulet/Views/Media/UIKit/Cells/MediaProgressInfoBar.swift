@@ -129,6 +129,7 @@ final class MediaProgressInfoBar: UIView {
         } else {
             fraction = 0
         }
+        let showsProgress = fraction > 0 && fraction < 1
 
         var parts: [String] = []
         if let s = item.seasonNumber, let e = item.episodeNumber {
@@ -139,17 +140,12 @@ final class MediaProgressInfoBar: UIView {
         // behavior: guard totalMinutes > 0 else return nil).
         if let rt = runtime {
             let remaining = max(0, rt - offset)
-            let timeString: String?
-            if remaining > 0 && fraction > 0 && fraction < 1 {
-                timeString = formatSeconds(remaining)
-            } else {
-                timeString = formatSeconds(rt)
-            }
-            if let timeString {
+            let seconds = showsProgress && remaining > 0 ? remaining : rt
+            if let timeString = Self.formatSeconds(seconds) {
                 parts.append(timeString)
             }
         }
-        apply(progressFraction: fraction > 0 && fraction < 1 ? fraction : nil,
+        apply(progressFraction: showsProgress ? fraction : nil,
               infoText: parts.joined(separator: " \u{00B7} "))
     }
 
@@ -187,9 +183,8 @@ final class MediaProgressInfoBar: UIView {
     /// guard `totalMinutes > 0` in `durationFormatted` / `remainingTimeFormatted`.
     /// Takes seconds (MediaItem uses seconds; Plex path converts upstream via
     /// item.remainingTimeFormatted).
-    private func formatSeconds(_ seconds: TimeInterval) -> String? {
-        let totalMinutes = Int(seconds) / 60
-        guard totalMinutes > 0 else { return nil }
+    static func formatSeconds(_ seconds: TimeInterval) -> String? {
+        guard let totalMinutes = Int(exactly: (seconds / 60).rounded(.down)), totalMinutes > 0 else { return nil }
         let hours = totalMinutes / 60
         let minutes = totalMinutes % 60
         if hours > 0 {
