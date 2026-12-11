@@ -2052,11 +2052,11 @@ final class PlexHomeViewController: UIViewController {
         }
     }
 
-    /// Clears the focused look TVPosterView sometimes leaves on unfocused tiles
-    /// (`PosterCell.resetStaleFocusAppearance`), here every tile of every visible row.
+    /// Clears the focused look TVPosterView sometimes leaves on unfocused tiles.
     private func resetStaleTileFocus() {
         func walk(_ view: UIView) {
             if let cell = view as? PosterCell { cell.resetStaleFocusAppearance(); return }
+            if let cell = view as? ContinueWatchingCell { cell.resetStaleFocusAppearance(); return }
             view.subviews.forEach(walk)
         }
         walk(collectionView)
@@ -4284,7 +4284,8 @@ final class PlexHomeViewController: UIViewController {
             let cell = innerCV.dequeueReusableCell(withReuseIdentifier: PosterCell.reuseID, for: indexPath) as! PosterCell
             Perf.interval(.cellPrepare, key: perfKey) {
                 let item = section.items[indexPath.item]
-                cell.configure(item: item)
+                let isHome = if case .home = mode { true } else { false }
+                cell.configure(item: item, usesStaticProgressFade: isHome)
                 if section.kind == .searchGrid {
                     cell.setSourceBadge(Self.sourceBadge(for: item.ref,
                                                          labelsServers: ServerDataStore.shared.labelsServers))

@@ -24,7 +24,7 @@ final class PosterCell: UICollectionViewCell {
     private let topBadges = UIStackView()
     /// Top-trailing column: unwatched count, then edition badge. Shown on focus; a dot stands in at rest.
     private let trailingBadges = UIStackView()
-    /// Drawn glass, not a UIVisualEffectView: one per cell is a measured cost (see `bottomInfoBlur`).
+    /// Drawn glass, not a UIVisualEffectView: one per cell is a measured cost.
     private let trailingDot = UIView()
     private let failureIcon = UIImageView()
     /// The title on the failure card, so an item with no artwork is still named.
@@ -37,31 +37,12 @@ final class PosterCell: UICollectionViewCell {
     /// Glass card shown in place of the bare `TVPosterView` gray while the
     /// artwork loads (and on a genuine load failure, with the faint type icon
     /// on top). Plain view, not a blur — a UIVisualEffectView per cell is a
-    /// measured perf cost (see `bottomInfoBlur`).
+    /// measured perf cost.
     private let placeholderPanel = UIView()
     private let loadingSpinner = UIActivityIndicatorView(style: .large)
     /// Delays the spinner so a fast cache hit doesn't flash it on scroll.
     private var spinnerDelayTask: Task<Void, Never>?
-    /// Bottom-quarter blur under the info bar, in-progress items only. Created lazily:
-    /// a UIVisualEffectView per cell was a measured part of the launch snapshot apply.
-    private var bottomInfoBlur: BottomInfoBlurView?
-
-    @discardableResult
-    private func ensureBottomInfoBlur() -> BottomInfoBlurView {
-        if let existing = bottomInfoBlur { return existing }
-        let blur = BottomInfoBlurView()
-        blur.translatesAutoresizingMaskIntoConstraints = false
-        // Under the info bar in z-order.
-        overlayContainer.insertSubview(blur, belowSubview: progressInfoBar)
-        NSLayoutConstraint.activate([
-            blur.leadingAnchor.constraint(equalTo: overlayContainer.leadingAnchor),
-            blur.trailingAnchor.constraint(equalTo: overlayContainer.trailingAnchor),
-            blur.bottomAnchor.constraint(equalTo: overlayContainer.bottomAnchor),
-            blur.heightAnchor.constraint(equalTo: overlayContainer.heightAnchor, multiplier: 0.25)
-        ])
-        bottomInfoBlur = blur
-        return blur
-    }
+    private var progressBand: UIView?
 
     private var failureTitleText: String?
     /// The title showing on the failure card (tests).
@@ -141,9 +122,8 @@ final class PosterCell: UICollectionViewCell {
         loadingSpinner.hidesWhenStopped = true
         overlayContainer.addSubview(loadingSpinner)
 
-        // (The blur band is created lazily — see ensureBottomInfoBlur.)
         progressInfoBar.translatesAutoresizingMaskIntoConstraints = false
-        progressInfoBar.isHidden = true; bottomInfoBlur?.isHidden = true
+        progressInfoBar.isHidden = true
         overlayContainer.addSubview(progressInfoBar)
 
         // Unwatched count then edition badge: top-trailing, 10pt inset. Hidden badges collapse.
@@ -278,21 +258,9 @@ final class PosterCell: UICollectionViewCell {
         })
     }
 
-    /// Clears a focused look TVPosterView left behind: its unfocus animation sometimes never runs
-    /// (focus left into a presented carousel), stranding the scale and parallax. No-op while focused,
-    /// since the completion can fire after focus has returned.
     func resetStaleFocusAppearance() {
         guard !isFocused else { return }
-        let overlayHost = posterView.imageView.overlayContentView
-        func clear(_ v: UIView) {
-            if !v.transform.isIdentity { v.transform = .identity }
-            if !CATransform3DIsIdentity(v.layer.transform) { v.layer.transform = CATransform3DIdentity }
-            v.motionEffects.forEach { v.removeMotionEffect($0) }
-            guard v !== overlayHost else { return }
-            v.subviews.forEach(clear)
-        }
-        clear(posterView)
-        overlayContainer.transform = .identity
+        posterView.resetStaleFocusAppearance(overlayContainer: overlayContainer)
     }
 
     // MARK: - Configure
@@ -310,7 +278,7 @@ final class PosterCell: UICollectionViewCell {
     }
 
     /// MediaItem path. All artwork URLs are already resolved — no serverURL/token needed.
-    func configure(item: MediaItem) {
+    func configure(item: MediaItem, usesStaticProgressFade: Bool = false) {
         sourceBadge.text = nil
         setSquare(item.isMusic == true)
         // Episodes and seasons show the show's poster, matching the Plex path.
@@ -319,7 +287,7 @@ final class PosterCell: UICollectionViewCell {
         failureTitleText = item.title
         setEdition(item.editionTitle)
         loadImage(from: url, failureKind: item.kind)
-        configureProgressBar(item: item)
+        configureProgressBar(item: item, usesStaticFade: usesStaticProgressFade)
         configureWatchedBadge(item: item)
         revealTrailingBadges(isFocused)
     }
@@ -374,8 +342,7 @@ final class PosterCell: UICollectionViewCell {
         placeholderPanel.isHidden = true
         currentURL = nil
         clearArtwork()
-        progressInfoBar.isHidden = true; bottomInfoBlur?.isHidden = true
-        progressInfoBar.reset()
+        setProgressVisible(false)
         unwatchedBadge.text = nil
         sourceBadge.text = nil
         editionBadge.text = nil
@@ -412,7 +379,7 @@ final class PosterCell: UICollectionViewCell {
             showPlaceholderFailure(failureIcon)
             return
         }
-        if currentURL == url, hasArtwork {
+        if currentURL == url, hasArtwork, placeholderPanel.isHidden {
             hidePlaceholder()
             return
         }
@@ -436,7 +403,7 @@ final class PosterCell: UICollectionViewCell {
                 await RoundedPoster.image(for: url, shape: shape)
             }
             await MainActor.run {
-                guard let self, self.currentURL == url else { return }
+                guard !Task.isCancelled, let self, self.currentURL == url else { return }
                 if let image {
                     self.posterView.image = image
                     self.hasArtwork = true
@@ -445,6 +412,7 @@ final class PosterCell: UICollectionViewCell {
                     self.clearArtwork()
                     self.showPlaceholderFailure(failureIcon)
                 }
+                self.updateProgressFadeArtwork()
             }
         }
     }
@@ -546,22 +514,48 @@ final class PosterCell: UICollectionViewCell {
 
     // MARK: - In-progress bar (CW-style)
 
+    private func setProgressVisible(_ visible: Bool, usesStaticFade: Bool = false) {
+        if visible, progressBand == nil || (progressBand is PosterProgressFadeView) != usesStaticFade {
+            installProgressBand(usesStaticFade ? PosterProgressFadeView() : BottomInfoBlurView())
+        }
+        progressInfoBar.isHidden = !visible
+        progressBand?.isHidden = !visible
+        updateProgressFadeArtwork()
+        if !visible { progressInfoBar.reset() }
+    }
+
+    private func installProgressBand(_ band: UIView) {
+        progressBand?.removeFromSuperview()
+        band.translatesAutoresizingMaskIntoConstraints = false
+        overlayContainer.insertSubview(band, belowSubview: progressInfoBar)
+        NSLayoutConstraint.activate([
+            band.leadingAnchor.constraint(equalTo: overlayContainer.leadingAnchor),
+            band.trailingAnchor.constraint(equalTo: overlayContainer.trailingAnchor),
+            band.bottomAnchor.constraint(equalTo: overlayContainer.bottomAnchor),
+            band.heightAnchor.constraint(equalTo: overlayContainer.heightAnchor, multiplier: 0.25)
+        ])
+        progressBand = band
+    }
+
+    private func updateProgressFadeArtwork() {
+        guard let fade = progressBand as? PosterProgressFadeView else { return }
+        if !fade.isHidden, hasArtwork, placeholderPanel.isHidden {
+            fade.setArtwork(posterView.image, url: currentURL)
+        } else {
+            fade.setArtwork(nil, url: nil)
+        }
+    }
+
     private func configureProgressBar(item: PlexMetadata) {
         // Show the CW-style info bar only when an item is in progress
         // (0 < watchProgress < 1). Audio items (album / artist / track)
         // suppress progress entirely.
-        if isAudioItem(item) {
-            progressInfoBar.isHidden = true; bottomInfoBlur?.isHidden = true
-            progressInfoBar.reset()
+        guard !isAudioItem(item), let progress = item.watchProgress, progress > 0, progress < 1 else {
+            setProgressVisible(false)
             return
         }
-        if let progress = item.watchProgress, progress > 0, progress < 1 {
-            progressInfoBar.isHidden = false; ensureBottomInfoBlur().isHidden = false
-            progressInfoBar.configure(item: item)
-        } else {
-            progressInfoBar.isHidden = true; bottomInfoBlur?.isHidden = true
-            progressInfoBar.reset()
-        }
+        setProgressVisible(true)
+        progressInfoBar.configure(item: item)
     }
 
     private func isAudioItem(_ item: PlexMetadata) -> Bool {
@@ -615,28 +609,14 @@ final class PosterCell: UICollectionViewCell {
 
     // MARK: - MediaItem progress bar
 
-    private func configureProgressBar(item: MediaItem) {
-        // MediaItem has no audio kind equivalent; only person/collection/playlist are
-        // "no progress" -- treat anything without a runtime as suppressed.
-        guard item.kind != .person, item.kind != .collection, item.kind != .playlist else {
-            progressInfoBar.isHidden = true; bottomInfoBlur?.isHidden = true
-            progressInfoBar.reset()
+    private func configureProgressBar(item: MediaItem, usesStaticFade: Bool) {
+        guard item.kind != .person, item.kind != .collection, item.kind != .playlist,
+              let progress = item.watchProgress, progress > 0, progress < 1 else {
+            setProgressVisible(false)
             return
         }
-        let offset = item.userState.viewOffset
-        let fraction: Double
-        if let rt = item.runtime, rt > 0 {
-            fraction = offset / rt
-        } else {
-            fraction = 0
-        }
-        if fraction > 0 && fraction < 1 {
-            progressInfoBar.isHidden = false; ensureBottomInfoBlur().isHidden = false
-            progressInfoBar.configure(item: item)
-        } else {
-            progressInfoBar.isHidden = true; bottomInfoBlur?.isHidden = true
-            progressInfoBar.reset()
-        }
+        setProgressVisible(true, usesStaticFade: usesStaticFade)
+        progressInfoBar.configure(item: item)
     }
 
     // MARK: - MediaItem watched badge
@@ -731,4 +711,104 @@ extension PosterCell: PreviewSourceTile {
     var previewArtworkView: UIView { overlayContainer }
     var previewCornerRadius: CGFloat { cornerRadius }
     var previewArtworkLoaded: Bool { hasArtwork }
+}
+
+extension TVPosterView {
+    /// Clears transforms left by an interrupted unfocus animation while preserving overlay content.
+    /// Call only when the owning cell is unfocused.
+    func resetStaleFocusAppearance(overlayContainer: UIView) {
+        let overlayHost = imageView.overlayContentView
+        func clear(_ view: UIView) {
+            if !view.transform.isIdentity { view.transform = .identity }
+            if !CATransform3DIsIdentity(view.layer.transform) { view.layer.transform = CATransform3DIdentity }
+            view.motionEffects.forEach { view.removeMotionEffect($0) }
+            guard view !== overlayHost else { return }
+            view.subviews.forEach(clear)
+        }
+        clear(self)
+        overlayContainer.transform = .identity
+    }
+}
+
+@MainActor
+final class PosterProgressFadeView: UIView {
+    private static let tintAlphas: [CGFloat] = [0, 0.13, 0.45, 0.85, 0.96, 0.97]
+    private static let linearSRGB = CGColorSpace(name: CGColorSpace.linearSRGB)
+    private static let maxTintLuminance: CGFloat = 0.10
+    private let tinted = GradientView(frame: .zero)
+    private var artworkURL: URL?
+    private var tintTask: Task<Void, Never>?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        clipsToBounds = true
+        RoundedPoster.configureViewCorners(self)
+        layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+
+        let darkening = GradientView(frame: .zero)
+        darkening.gradientLayer.locations = [0, 0.25, 0.5, 1]
+        darkening.gradientLayer.colors = [CGFloat(0), 0.05, 0.12, 0.12].map {
+            UIColor(white: 40 / 255, alpha: $0).cgColor
+        }
+        tinted.gradientLayer.locations = [0, 0.14, 0.34, 0.54, 0.72, 1]
+        for gradient in [tinted, darkening] {
+            gradient.gradientLayer.startPoint = CGPoint(x: 0.5, y: 0)
+            gradient.gradientLayer.endPoint = CGPoint(x: 0.5, y: 1)
+            gradient.frame = bounds
+            gradient.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            addSubview(gradient)
+        }
+        applyTint(nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setArtwork(_ image: UIImage?, url: URL?) {
+        guard artworkURL != url else { return }
+        tintTask?.cancel()
+        tintTask = nil
+        artworkURL = url
+        let cached = url.flatMap(ArtworkTint.cached(for:))
+        applyTint(cached)
+        guard cached == nil, let url, let image else { return }
+        tintTask = Task { [weak self] in
+            let tint = await ArtworkTint.color(for: url, image: image)
+            guard !Task.isCancelled, let self else { return }
+            self.applyTint(tint)
+            self.tintTask = nil
+        }
+    }
+
+    private func applyTint(_ tint: UIColor?) {
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
+        let color: UIColor
+        if let tint, tint.getRed(&red, green: &green, blue: &blue, alpha: nil) {
+            color = UIColor(red: 0.9 * red + 0.1, green: 0.9 * green + 0.1,
+                            blue: 0.9 * blue + 0.1, alpha: 1)
+        } else {
+            color = UIColor(white: 0.25, alpha: 1)
+        }
+        let bandColor = Self.limitedTint(color)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        tinted.gradientLayer.colors = Self.tintAlphas.map { bandColor.withAlphaComponent($0).cgColor }
+        CATransaction.commit()
+    }
+
+    private static func limitedTint(_ color: UIColor) -> UIColor {
+        guard let linearSRGB, let outputSpace = color.cgColor.colorSpace,
+              let rgb = color.cgColor.converted(to: linearSRGB, intent: .defaultIntent, options: nil)?.components,
+              rgb.count == 4 else { return color }
+        let luminance = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+        guard luminance > maxTintLuminance else { return color }
+        let scale = maxTintLuminance / luminance
+        guard let limited = CGColor(colorSpace: linearSRGB,
+                                    components: [rgb[0] * scale, rgb[1] * scale, rgb[2] * scale, 1]),
+              let converted = limited.converted(to: outputSpace, intent: .defaultIntent, options: nil)
+        else { return color }
+        return UIColor(cgColor: converted)
+    }
 }

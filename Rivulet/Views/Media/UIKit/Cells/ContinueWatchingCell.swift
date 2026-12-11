@@ -14,8 +14,6 @@
 //      (`ContinueWatchingCardPlacement`; text fallback)
 //    status row at the bottom-left (play glyph + progress + "S1, E2 · 35m")
 //
-//  Wrapped in `TVCardView` for native tvOS focus motion (parallax, glow).
-//
 
 import UIKit
 import TVUIKit
@@ -24,8 +22,8 @@ import TVUIKit
 final class ContinueWatchingCell: UICollectionViewCell {
     static let reuseID = "ContinueWatchingCell"
 
-    private let card = TVCardView()
-    private let artworkImageView = UIImageView()
+    private let card = TVPosterView()
+    private let overlayContainer = UIView()
     private let placeholderView = UIView()
     private let placeholderIcon = UIImageView()
     private let titleLogoView = ContinueWatchingTitleLogoView()
@@ -35,17 +33,9 @@ final class ContinueWatchingCell: UICollectionViewCell {
     private var artworkLoadTask: Task<Void, Never>?
     private var currentArtworkURL: URL?
 
-    // TVCardView resets its platter to the system radius on every focus change, and a larger clip shows
-    // the platter past the corners (#343). That radius is 20pt on tvOS 27 and 12pt on tvOS 26: read off
-    // the platter on an Apple TV 4K 1st gen (tvOS 26.6), 13.76pt at the focused card's 1.1465 scale,
-    // where the 20pt clip left its near-white fill showing in every corner.
-    private let cornerRadius: CGFloat = {
-        if #available(tvOS 27, *) { return 20 }
-        return 12
-    }()
-
     fileprivate static let tile = MediaRowMetrics.continueWatching
     fileprivate static let geometry = ContinueWatchingCardCompositor.Geometry(cardWidth: tile.art.width)
+    private static let blankArtwork = PosterCell.blank(for: tile)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -58,11 +48,10 @@ final class ContinueWatchingCell: UICollectionViewCell {
         contentView.clipsToBounds = false
         clipsToBounds = false
 
-        // TVCardView provides Apple's tvOS focus motion (parallax + glow).
         card.translatesAutoresizingMaskIntoConstraints = false
-        // The host is TVUIKit's focused size; `focusScale` trims it to the cell on focus.
+        card.image = Self.blankArtwork
+        RoundedPoster.configureImageView(card.imageView)
         let host = Self.tile.hostSize
-        card.contentSize = host
         contentView.addSubview(card)
         let cardCenterY = card.centerYAnchor.constraint(equalTo: contentView.centerYAnchor)
         NSLayoutConstraint.activate([
@@ -72,13 +61,19 @@ final class ContinueWatchingCell: UICollectionViewCell {
             card.heightAnchor.constraint(equalToConstant: host.height)
         ])
 
-        // No resting drop shadow (ATV+ reference: cards float clean over the
-        // page background; see Docs/atv_ref/below_home_hero_ref.md).
+        let overlayHost = card.imageView.overlayContentView
+        overlayContainer.translatesAutoresizingMaskIntoConstraints = false
+        overlayContainer.isUserInteractionEnabled = false
+        overlayContainer.clipsToBounds = true
+        RoundedPoster.configureViewCorners(overlayContainer)
+        overlayContainer.layer.borderWidth = 1
+        overlayContainer.layer.borderColor = Self.restingRim
+        overlayHost.addSubview(overlayContainer)
 
         // Placeholder underlay, visible until the artwork resolves.
         placeholderView.translatesAutoresizingMaskIntoConstraints = false
-        placeholderView.backgroundColor = UIColor(white: 1, alpha: 0.1)
-        card.contentView.addSubview(placeholderView)
+        placeholderView.backgroundColor = UIColor(white: 0.12, alpha: 1)
+        overlayContainer.addSubview(placeholderView)
 
         // Placeholder for empty and failed loads; the icon shows only on failure.
         placeholderIcon.translatesAutoresizingMaskIntoConstraints = false
@@ -87,49 +82,41 @@ final class ContinueWatchingCell: UICollectionViewCell {
         placeholderIcon.isHidden = true
         placeholderView.addSubview(placeholderIcon)
 
-        // Artwork: the compositor's bitmap, already the card's size.
-        artworkImageView.translatesAutoresizingMaskIntoConstraints = false
-        artworkImageView.contentMode = .scaleAspectFill
-        artworkImageView.clipsToBounds = true
-        card.contentView.addSubview(artworkImageView)
-
         // Title logo (Plex clearLogo, falling back to the title).
         titleLogoView.translatesAutoresizingMaskIntoConstraints = false
-        card.contentView.addSubview(titleLogoView)
+        overlayContainer.addSubview(titleLogoView)
 
         // Bottom info bar.
         infoBar.translatesAutoresizingMaskIntoConstraints = false
-        card.contentView.addSubview(infoBar)
-        card.contentView.layer.borderColor = Self.restingRim
+        overlayContainer.addSubview(infoBar)
 
         NSLayoutConstraint.activate([
-            placeholderView.topAnchor.constraint(equalTo: card.contentView.topAnchor),
-            placeholderView.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor),
-            placeholderView.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor),
-            placeholderView.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor),
+            overlayContainer.topAnchor.constraint(equalTo: overlayHost.topAnchor),
+            overlayContainer.bottomAnchor.constraint(equalTo: overlayHost.bottomAnchor),
+            overlayContainer.leadingAnchor.constraint(equalTo: overlayHost.leadingAnchor),
+            overlayContainer.trailingAnchor.constraint(equalTo: overlayHost.trailingAnchor),
+
+            placeholderView.topAnchor.constraint(equalTo: overlayContainer.topAnchor),
+            placeholderView.bottomAnchor.constraint(equalTo: overlayContainer.bottomAnchor),
+            placeholderView.leadingAnchor.constraint(equalTo: overlayContainer.leadingAnchor),
+            placeholderView.trailingAnchor.constraint(equalTo: overlayContainer.trailingAnchor),
 
             placeholderIcon.centerXAnchor.constraint(equalTo: placeholderView.centerXAnchor),
             placeholderIcon.centerYAnchor.constraint(equalTo: placeholderView.centerYAnchor),
             placeholderIcon.widthAnchor.constraint(equalToConstant: 32),
             placeholderIcon.heightAnchor.constraint(equalToConstant: 32),
 
-            artworkImageView.topAnchor.constraint(equalTo: card.contentView.topAnchor),
-            artworkImageView.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor),
-            artworkImageView.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor),
-            artworkImageView.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor),
-
-
-            titleLogoView.topAnchor.constraint(equalTo: card.contentView.topAnchor),
-            titleLogoView.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor),
-            titleLogoView.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor),
-            titleLogoView.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor),
+            titleLogoView.topAnchor.constraint(equalTo: overlayContainer.topAnchor),
+            titleLogoView.bottomAnchor.constraint(equalTo: overlayContainer.bottomAnchor),
+            titleLogoView.leadingAnchor.constraint(equalTo: overlayContainer.leadingAnchor),
+            titleLogoView.trailingAnchor.constraint(equalTo: overlayContainer.trailingAnchor),
 
             // Apple's status row, measured on device.
-            infoBar.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor,
+            infoBar.leadingAnchor.constraint(equalTo: overlayContainer.leadingAnchor,
                                              constant: MediaProgressInfoBar.leadingInset).withPriority(999),
-            infoBar.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor,
+            infoBar.trailingAnchor.constraint(equalTo: overlayContainer.trailingAnchor,
                                               constant: -MediaProgressInfoBar.leadingInset).withPriority(999),
-            infoBar.centerYAnchor.constraint(equalTo: card.contentView.bottomAnchor,
+            infoBar.centerYAnchor.constraint(equalTo: overlayContainer.bottomAnchor,
                                              constant: -MediaProgressInfoBar.centerFromBottom)
         ])
         // On the resting card's width: the host is the focused card's extent.
@@ -153,26 +140,20 @@ final class ContinueWatchingCell: UICollectionViewCell {
         let nowFocused = context.nextFocusedView === self
                       || context.nextFocusedView?.isDescendant(of: self) == true
         coordinator.addCoordinatedAnimations({
-            self.card.transform = nowFocused ? Self.tile.focusScale : .identity
             self.infoBar.setFocused(nowFocused)
             self.caption.setFocused(nowFocused)
-        }, completion: nil)
+        }, completion: { [weak self] in
+            if !nowFocused { self?.resetStaleFocusAppearance() }
+        })
         // Apple's floating view clears its rim while focused.
-        card.contentView.layer.borderColor = nowFocused ? UIColor.clear.cgColor : Self.restingRim
+        overlayContainer.layer.borderColor = nowFocused ? UIColor.clear.cgColor : Self.restingRim
     }
 
     private static let restingRim = UIColor(white: 1, alpha: 0.03).cgColor
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        card.contentView.layer.cornerRadius = cornerRadius
-        card.contentView.layer.cornerCurve = .continuous
-        card.contentView.clipsToBounds = true
-        // The rim Apple's floating view draws at rest (its highlightStyle is private).
-        card.contentView.layer.borderWidth = 1
-        CATransaction.commit()
+    func resetStaleFocusAppearance() {
+        guard !isFocused else { return }
+        card.resetStaleFocusAppearance(overlayContainer: overlayContainer)
     }
 
     // MARK: - Configure
@@ -223,12 +204,13 @@ final class ContinueWatchingCell: UICollectionViewCell {
         artworkLoadTask?.cancel()
         artworkLoadTask = nil
         currentArtworkURL = nil
-        artworkImageView.image = nil
+        card.image = Self.blankArtwork
         placeholderView.isHidden = false
         placeholderIcon.isHidden = true
         titleLogoView.prepareForReuse()
         infoBar.reset()
         setCaption(for: nil)
+        resetStaleFocusAppearance()
     }
 
     // MARK: - Artwork
@@ -241,25 +223,22 @@ final class ContinueWatchingCell: UICollectionViewCell {
     private func loadArtwork(from url: URL?, failureIcon: UIImage?) {
         artworkLoadTask?.cancel()
         guard let url else {
-            artworkImageView.image = nil
+            card.image = Self.blankArtwork
             currentArtworkURL = nil
             placeholderView.isHidden = false
             placeholderIcon.image = failureIcon
             placeholderIcon.isHidden = false
             return
         }
-        if currentArtworkURL == url, artworkImageView.image != nil {
-            placeholderView.isHidden = true
-            return
-        }
+        if currentArtworkURL == url, placeholderView.isHidden { return }
         currentArtworkURL = url
         let geometry = Self.geometry, scale = traitCollection.displayScale
         if let built = ContinueWatchingCardCompositor.cached(.card, for: url, geometry: geometry, scale: scale) {
-            artworkImageView.image = built
+            card.image = built
             placeholderView.isHidden = true
             return
         }
-        artworkImageView.image = nil
+        card.image = Self.blankArtwork
         placeholderView.isHidden = false
         placeholderIcon.isHidden = true  // hidden during loading
         let key = url.absoluteString as AnyHashable
@@ -268,9 +247,9 @@ final class ContinueWatchingCell: UICollectionViewCell {
                 await ContinueWatchingCardCompositor.image(.card, for: url, geometry: geometry, scale: scale)
             }
             await MainActor.run {
-                guard let self, self.currentArtworkURL == url else { return }
+                guard !Task.isCancelled, let self, self.currentArtworkURL == url else { return }
                 if let image {
-                    self.artworkImageView.image = image
+                    self.card.image = image
                     self.placeholderView.isHidden = true
                 } else {
                     self.placeholderIcon.image = failureIcon
@@ -361,7 +340,7 @@ private final class ContinueWatchingTitleLogoView: UIView {
         imageTop = imageView.topAnchor.constraint(equalTo: topAnchor, constant: box.minY)
         labelCenterY = titleLabel.centerYAnchor.constraint(equalTo: topAnchor, constant: geometry.titleBox.midY)
         NSLayoutConstraint.activate([
-            // 999s: tolerate TVCardView's transient zero-width layout pass.
+            // Let the width constraints yield before the overlay reaches its final size.
             // Left and right, not leading and trailing: the slot is scored on the artwork's pixels.
             titleLabel.leftAnchor.constraint(equalTo: leftAnchor, constant: geometry.titleBox.minX),
             labelCenterY,
@@ -620,7 +599,7 @@ private final class ContinueWatchingTitleLogoView: UIView {
 // Personalized Recommendations rows render the same composition).
 
 extension ContinueWatchingCell: PreviewSourceTile {
-    var previewArtworkView: UIView { card.contentView }
-    var previewCornerRadius: CGFloat { cornerRadius }
-    var previewArtworkLoaded: Bool { artworkImageView.image != nil }
+    var previewArtworkView: UIView { overlayContainer }
+    var previewCornerRadius: CGFloat { RoundedPoster.cornerRadius }
+    var previewArtworkLoaded: Bool { placeholderView.isHidden }
 }
