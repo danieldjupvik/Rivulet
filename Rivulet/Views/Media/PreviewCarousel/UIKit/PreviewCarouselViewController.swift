@@ -29,7 +29,7 @@ final class PreviewCarouselViewController: UIViewController {
     /// The source row's tiles as they are now, for the exit after paging.
     var freshEntrySnapshots: ((PreviewSourceTarget?) -> [PreviewEntrySnapshot])?
     /// Runs once however the carousel goes away: the presenter un-hides its tiles.
-    var onTeardown: (() -> Void)?
+    var onTeardown: ((_ landedOnSourceTiles: Bool) -> Void)?
 
     // MARK: - State
 
@@ -95,12 +95,12 @@ final class PreviewCarouselViewController: UIViewController {
     private let blurOverlay = DetailBackdropBlurView()
 
     deinit {
-        onTeardown?()
+        onTeardown?(false)
     }
 
-    private func teardown() {
+    private func teardown(landedOnSourceTiles: Bool = false) {
         backdropPlane.stopThemeVideo()
-        onTeardown?()
+        onTeardown?(landedOnSourceTiles)
         onTeardown = nil
     }
 
@@ -1513,10 +1513,10 @@ final class PreviewCarouselViewController: UIViewController {
             peeks.forEach { $0.alpha = 0 }
             self.backdrop.alpha = 0
         }
-        morpher.addCompletion { [weak self] _ in
+        morpher.addCompletion { [weak self] position in
             guard let self else { return }
             // The real tiles take over from the snapshots resting on them.
-            self.teardown()
+            self.teardown(landedOnSourceTiles: position == .end)
             self.dismiss(animated: false) {
                 self.onDismiss(self.dismissSourceTarget)
             }

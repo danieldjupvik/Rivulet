@@ -33,7 +33,7 @@ nonisolated enum SyncCatalog {
 
     static let exactKeys: Set<String> = [
         // Home and Library
-        "showHomeHero", "homeHeroContent", "showLibraryHero", "showLibraryRecentRows",
+        "showHomeHero", "homeHeroContent", HomePosterRankings.key, "showLibraryHero", "showLibraryRecentRows",
         "showLibraryRecommendations", "enablePersonalizedRecommendations", "showDiscoverTab", "showWatchlistTab", "showFavoritesTab", "showWatchTogetherTab",
         // Playback
         "autoplayLimit", "autoplayCountdown", "atTheCredits", "promptResumeOrRestart",

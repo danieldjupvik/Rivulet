@@ -31,3 +31,9 @@ enum EasterEggs {
     static let key = "easterEggsEnabled"
     static var enabled: Bool { SettingsStore.bool(key, default: true) }
 }
+
+enum HomePosterRankings {
+    nonisolated static let key = "showHomePosterRankings"
+    static let defaultValue = true
+    static var enabled: Bool { SettingsStore.bool(key, default: defaultValue) }
+}

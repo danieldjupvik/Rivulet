@@ -155,6 +155,7 @@ struct HomeSectionData {
     var heroMediaItems: [MediaItem] = []
     let hubKey: String?
     let hubIdentifier: String?
+    var isRanked = false
     /// The header's server badge ("Plex", "Jellyfin", ...); nil with one server.
     var sourceBadge: String? = nil
     /// Search's People row.
@@ -3867,6 +3868,11 @@ final class PlexHomeViewController: UIViewController {
                     self.lastShowsPosterTitles = MediaRowMetrics.showsPosterTitles
                     self.reloadForPosterTitles()
                 }
+                let showsRanks = HomePosterRankings.enabled
+                if showsRanks != self.lastShowsPosterRanks {
+                    self.lastShowsPosterRanks = showsRanks
+                    if case .home = self.mode { self.applySnapshot(animated: false) }
+                }
                 self.backdropView.isHidden = !self.showHomeHero
                 if !self.showHomeHero {
                     self.setHeroBackdrop(url: nil)
@@ -4105,6 +4111,7 @@ final class PlexHomeViewController: UIViewController {
     /// the first tiles, so the row can tell an appended page from a real change.
     private func shelfContentToken(_ section: HomeSectionData, count: Int = .max) -> Int {
         var hasher = Hasher()
+        hasher.combine(section.isRanked)
         if section.kind == .watchlist {
             for item in section.watchlistItems.prefix(count) { hasher.combine(item.id) }
         } else if section.kind == .searchPeople {
@@ -4179,6 +4186,7 @@ final class PlexHomeViewController: UIViewController {
     }
 
     private var lastShowsPosterTitles = MediaRowMetrics.showsPosterTitles
+    private var lastShowsPosterRanks = HomePosterRankings.enabled
 
     /// Row heights and tile captions both read the setting, so re-run the layout and every cell.
     private func reloadForPosterTitles() {
@@ -4284,7 +4292,7 @@ final class PlexHomeViewController: UIViewController {
             let cell = innerCV.dequeueReusableCell(withReuseIdentifier: PosterCell.reuseID, for: indexPath) as! PosterCell
             Perf.interval(.cellPrepare, key: perfKey) {
                 let item = section.items[indexPath.item]
-                cell.configure(item: item)
+                cell.configure(item: item, rank: section.isRanked ? indexPath.item + 1 : nil)
                 if section.kind == .searchGrid {
                     cell.setSourceBadge(Self.sourceBadge(for: item.ref,
                                                          labelsServers: ServerDataStore.shared.labelsServers))
@@ -4968,6 +4976,7 @@ final class PlexHomeViewController: UIViewController {
                 hubIdentifier: hub.hubIdentifier,
                 totalSize: merged.totalSize ?? hub.totalSize
             )
+            section.isRanked = hub.isRanked == true && HomePosterRankings.enabled
             section.sourceBadge = labelsServers
                 ? Self.serverName(providerID: hub.items.first?.ref.providerID, kind: kind) : nil
             sections.append(section)
@@ -6591,7 +6600,9 @@ final class PlexHomeViewController: UIViewController {
                 self?.applyPendingPreviewRestoreIfNeeded()
             }
         )
-        carouselVC.onTeardown = { [weak self] in self?.showPreviewTiles() }
+        carouselVC.onTeardown = { [weak self] landedOnSourceTiles in
+            self?.showPreviewTiles(fadeRanks: landedOnSourceTiles)
+        }
         // The row's tiles as they are now, for the exit after paging: shown
         // for the capture, hidden again under the still-opaque carousel.
         carouselVC.freshEntrySnapshots = { [weak self] target in
@@ -6636,9 +6647,10 @@ final class PlexHomeViewController: UIViewController {
     private var previewHiddenItem: Int?
 
     /// Apply `previewHiddenRowID` to the realized shelf rows.
-    private func applyPreviewTileHiding() {
+    private func applyPreviewTileHiding(fadeRanks: Bool = false) {
         for case let row as ShelfRowCell in collectionView.visibleCells {
             let section = collectionView.indexPath(for: row)?.section ?? -1
+            if fadeRanks { row.fadeInPreviewRanks() }
             row.previewHiddenItem = previewHiddenItem
             row.tilesHiddenForPreview = previewHiddenRowID != nil
                 && sectionsSnapshot.indices.contains(section)
@@ -6646,10 +6658,10 @@ final class PlexHomeViewController: UIViewController {
         }
     }
 
-    private func showPreviewTiles() {
+    private func showPreviewTiles(fadeRanks: Bool = false) {
         previewHiddenRowID = nil
         previewHiddenItem = nil
-        applyPreviewTileHiding()
+        applyPreviewTileHiding(fadeRanks: fadeRanks)
     }
 
     // MARK: - Focus restoration after preview dismiss

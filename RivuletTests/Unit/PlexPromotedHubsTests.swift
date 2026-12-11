@@ -67,4 +67,32 @@ final class PlexPromotedHubsTests: XCTestCase {
         XCTAssertEqual(bySection["2"]?.count, 0, "a library that promotes nothing answered, so it is empty, not missing")
         XCTAssertNil(bySection["9"], "a section that was not asked for is left out")
     }
+
+    func test_rankedCollectionRequiresAnExactLabelOnTheCollection() throws {
+        func isRanked(_ json: String) throws -> Bool {
+            try JSONDecoder().decode(PlexMetadata.self, from: Data(json.utf8)).isRankedCollection
+        }
+
+        XCTAssertTrue(try isRanked(#"{"type":"collection","Label":[{"tag":"Ranked"}]}"#))
+        XCTAssertFalse(try isRanked(#"{"type":"collection","Label":[{"tag":"unranked"}]}"#))
+        XCTAssertFalse(try isRanked(#"{"type":"movie","Label":[{"tag":"ranked"}]}"#))
+        XCTAssertFalse(try isRanked(#"{"type":"collection","title":"Ranked"}"#))
+    }
+
+    func test_collectionIdentityAndRankSurviveCacheDecoding() throws {
+        let data = Data(#"{"id":"hub:custom.collection.1.9144","title":"Renamed","isContinueWatching":false,"hubKey":"/library/collections/9144/children?limit=24","items":[]}"#.utf8)
+        var row = try JSONDecoder().decode(CachedHomeHub.self, from: data)
+        XCTAssertNil(row.isRanked)
+        XCTAssertEqual(row.plexCollectionRatingKey, "9144")
+
+        row.isRanked = true
+        row.hubKey = nil
+        row.hubIdentifier = "custom.collection.1.9144.9144"
+        let ranked = try JSONDecoder().decode(CachedHomeHub.self, from: JSONEncoder().encode(row))
+        XCTAssertEqual(ranked.plexCollectionRatingKey, "9144")
+        XCTAssertEqual(ranked.isRanked, true)
+
+        row.hubIdentifier = "movie.recentlyadded.1"
+        XCTAssertNil(row.plexCollectionRatingKey)
+    }
 }
