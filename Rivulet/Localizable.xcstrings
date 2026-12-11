@@ -4969,16 +4969,6 @@
         }
       }
     },
-    "Keeps the height channels of object-based soundtracks, lossless over HDMI. Off plays 7.1 without them. Some soundtracks need 7.1.4 or 9.1.6." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Behält die Höhenkanäle objektbasierter Tonspuren bei, verlustfrei über HDMI. Bei „Aus“ wird 7.1 ohne sie wiedergegeben. Manche Tonspuren benötigen 7.1.4 oder 9.1.6."
-          }
-        }
-      }
-    },
     "Keeps the height channels of object-based soundtracks, lossless over HDMI. Some soundtracks need 7.1.4 or 9.1.6." : {
       "localizations" : {
         "de" : {
@@ -12322,6 +12312,9 @@
           }
         }
       }
+    },
+    "Manage Styles" : {
+
     },
     "Manage your Plex, Jellyfin and Emby server connections and user profiles." : {
       "localizations" : {
@@ -21817,6 +21810,9 @@
           }
         }
       }
+    },
+    "Subtitles will look like this." : {
+
     },
     "Suggestions" : {
       "localizations" : {

@@ -1299,6 +1299,7 @@ final class LiveTVAetherPlayerViewController: UIViewController {
                 tracks: tracks,
                 selectedTrackId: aether.currentSubtitleTrackId,
                 onTrackId: aether.currentSubtitleTrackId ?? (tracks.first { !$0.isForced } ?? tracks.first)?.id,
+                captionOverlay: subtitleOverlay,
                 steppers: steppers
             ) { [weak self] trackId in
                 guard let self else { return }
@@ -1334,6 +1335,7 @@ final class LiveTVAetherPlayerViewController: UIViewController {
                 tracks: tracks,
                 selectedTrackId: selectedIndex,
                 onTrackId: selectedIndex ?? tracks.first?.id,
+                captionOverlay: self.subtitleOverlay,
                 steppers: self.subtitleAdjustmentSteppers()
             ) { [weak self] trackId in
                 self?.selectNativeLegible(trackId)
