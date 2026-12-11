@@ -320,4 +320,31 @@ final class ShellSidebarModelTests: XCTestCase {
         counter.observe(arrowBegan: nil, arrowFinished: false, touchBegan: true)
         XCTAssertEqual(counter.count, 4)
     }
+
+    func test_shelfStopsAtFirstTileUntilFreshLeft() {
+        let row = ShelfRowCell(frame: .zero)
+        let firstTile = UIView()
+        row.rowCollectionView.addSubview(firstTile)
+
+        for isSwipe in [false, true] {
+            let press = NSObject()
+            var counter = RemoteGestureCounter()
+            counter.observe(arrowBegan: isSwipe ? nil : press, arrowFinished: false, touchBegan: isSwipe)
+            let arrivalGesture = counter.count
+
+            // A swipe continues with the same touch. Held Left can send repeated presses.
+            counter.observe(arrowBegan: isSwipe ? nil : press, arrowFinished: false, touchBegan: false)
+            XCTAssertTrue(RootShellViewController.blocksShelfExit(
+                heading: .left, from: firstTile, gestureAlreadyMoved: counter.count == arrivalGesture))
+            XCTAssertFalse(RootShellViewController.blocksShelfExit(
+                heading: .left, from: UIView(), gestureAlreadyMoved: counter.count == arrivalGesture))
+
+            counter.observe(arrowBegan: nil, arrowFinished: !isSwipe, touchBegan: false)
+            XCTAssertTrue(RootShellViewController.blocksShelfExit(
+                heading: .left, from: firstTile, gestureAlreadyMoved: counter.count == arrivalGesture))
+            counter.observe(arrowBegan: isSwipe ? nil : press, arrowFinished: false, touchBegan: isSwipe)
+            XCTAssertFalse(RootShellViewController.blocksShelfExit(
+                heading: .left, from: firstTile, gestureAlreadyMoved: counter.count == arrivalGesture))
+        }
+    }
 }

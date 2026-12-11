@@ -93,7 +93,7 @@ final class RootShellViewController: UIViewController {
     private var contentFocusGaveUp = false
     /// Remote gesture that closed the sidebar, so its tail cannot move focus sideways.
     private var sidebarExitGesture: Int?
-    /// Remote gesture that last moved focus within content, so an Up run stops short of the sidebar.
+    /// Remote gesture that last moved focus within content, so a run stops at the sidebar edge.
     private var contentMoveGesture: Int?
 
     // MARK: Lifecycle
@@ -380,6 +380,11 @@ final class RootShellViewController: UIViewController {
         return false
     }
 
+    static func blocksShelfExit(heading: UIFocusHeading, from view: UIView?, gestureAlreadyMoved: Bool) -> Bool {
+        guard heading.contains(.left), gestureAlreadyMoved, let view else { return false }
+        return sequence(first: view, next: \.superview).contains { $0 is ShelfRowCell }
+    }
+
     override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
         let gesture = MenuPressInterceptor.remoteGestures.count
         // The closing swipe can keep moving focus after touch-up. Let it land in
@@ -389,11 +394,17 @@ final class RootShellViewController: UIViewController {
            isInsideContent(context.previouslyFocusedItem), isInsideContent(context.nextFocusedItem) {
             return false
         }
-        // Opening upward takes a fresh press or swipe, so a held Up or a long
-        // swipe up a page (or the fast-scroll hand-off) never overshoots into it.
-        if (context.nextFocusedItem as? UIView) === edgeCatcher, context.focusHeading.contains(.up),
-           contentMoveGesture == gesture || ownsUp(context.previouslyFocusedItem) {
-            return false
+        if (context.nextFocusedItem as? UIView) === edgeCatcher {
+            let gestureAlreadyMoved = contentMoveGesture == gesture
+            // A gesture that moved through content must stop at the edge before opening the sidebar.
+            if context.focusHeading.contains(.up),
+               gestureAlreadyMoved || ownsUp(context.previouslyFocusedItem) {
+                return false
+            }
+            if Self.blocksShelfExit(heading: context.focusHeading, from: backingView(of: context.previouslyFocusedItem),
+                                    gestureAlreadyMoved: gestureAlreadyMoved) {
+                return false
+            }
         }
         return super.shouldUpdateFocus(in: context)
     }
