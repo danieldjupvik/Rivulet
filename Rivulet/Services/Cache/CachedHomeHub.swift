@@ -18,6 +18,12 @@ nonisolated struct CachedHomeHub: Codable, Sendable {
     /// The library the row belongs to, as `LibrarySettingsManager` keys it, so
     /// Home follows the sidebar's order across servers. nil for Continue Watching.
     var libraryKey: String? = nil
+    var isRanked: Bool? = nil
+
+    var plexCollectionRatingKey: String? {
+        guard !isContinueWatching else { return nil }
+        return PlexRankedCollections.ratingKey(hubKey: hubKey, hubIdentifier: hubIdentifier)
+    }
 }
 
 /// An ordered list of home/library hub rows — the full projection for one

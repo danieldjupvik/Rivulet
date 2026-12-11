@@ -344,7 +344,12 @@ nonisolated struct PlexMetadata: Codable, Identifiable, Hashable, Sendable {
     var Genre: [PlexTag]?
     var Guid: [PlexGuid]?  // External IDs (tmdb://, tvdb://, imdb://)
     var Collection: [PlexTag]?
+    var Label: [PlexTag]? = nil
     var Country: [PlexTag]?  // Region of origin (often present on movies)
+
+    var isRankedCollection: Bool {
+        type == "collection" && Label?.contains { $0.tag?.lowercased() == "ranked" } == true
+    }
 
     // MARK: - Timing
     var duration: Int?            // Milliseconds

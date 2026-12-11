@@ -17022,6 +17022,12 @@
         }
       }
     },
+    "Rank %lld, %@" : {
+      "comment" : "VoiceOver label for a poster in a ranked collection. The first value is its rank and the second is its title."
+    },
+    "Rank Numbers on Posters" : {
+
+    },
     "Rated" : {
       "localizations" : {
         "de" : {
@@ -20203,6 +20209,9 @@
           }
         }
       }
+    },
+    "Shows numbers on Home posters when a Plex collection has the “ranked” label. The numbers follow the order of the items in the row." : {
+
     },
     "Shuffle" : {
       "localizations" : {

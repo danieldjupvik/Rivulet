@@ -44,6 +44,7 @@ class PlexDataStore: ObservableObject {
     /// Each pinned library's Home rows from `/hubs/promoted` (one request, shared with iOS
     /// through `getPromotedHubs`). Until it answers, `homeHubs` reads `libraryHubs`.
     private var promotedHubs: [String: [PlexHub]] = [:]
+    private var rankedCollectionsTask: Task<Void, Never>?
 
     /// First page of each pinned collection (see `HomeCollectionPins`), keyed
     /// by `Pin.id`. nil means not fetched this session; [] means fetched and
@@ -299,8 +300,8 @@ class PlexDataStore: ObservableObject {
 
         // A pin change is also a data change: a new pin has nothing fetched.
         // Project first so an unpin vanishes at once, then fetch and project
-        // again. Kept apart from the observer above so a hide toggle never
-        // fetches.
+        // again. Kept apart from the observer above so hiding a row doesn't
+        // refetch pinned collection items.
         NotificationCenter.default.addObserver(
             forName: HomeCollectionPins.changedNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -310,7 +311,6 @@ class PlexDataStore: ObservableObject {
                 guard let serverURL = self.authManager.selectedServerURL,
                       let token = self.authManager.selectedServerToken else { return }
                 await self.loadPinnedCollections(serverURL: serverURL, token: token)
-                self.projectHomeItems()
             }
         }
 
@@ -336,6 +336,15 @@ class PlexDataStore: ObservableObject {
             .sink { [weak self] _ in
                 Task { @MainActor in self?.projectHomeItems() }
             }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .receive(on: DispatchQueue.main)
+            .map { _ in HomePosterRankings.enabled }
+            .prepend(HomePosterRankings.enabled)
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in self?.refreshRankedHomeCollections() }
             .store(in: &cancellables)
     }
 
@@ -509,6 +518,7 @@ class PlexDataStore: ObservableObject {
         guard let serverURL = authManager.selectedServerURL,
               let token = authManager.selectedServerToken else { return }
 
+        refreshRankedHomeCollections()
         await fetchHubsFromServer(serverURL: serverURL, token: token, updateLoading: false,
                                   includeGlobalHubs: hubs.isEmpty)
     }
@@ -668,9 +678,12 @@ class PlexDataStore: ObservableObject {
         isLoadingLibraries = false
         libraryHubs.removeAll()
         promotedHubs.removeAll()
+        rankedCollectionsTask?.cancel()
+        rankedCollectionsTask = nil
         pinnedCollectionItems.removeAll()
         lastRecentlyAddedStamp = nil
         homeItems = []
+        allHomeItems = []
         libraryItemsByKey.removeAll()
         hubsVersion = UUID()
         libraryHubsVersion = UUID()
@@ -1110,7 +1123,7 @@ class PlexDataStore: ObservableObject {
             libraryHubsVersion = UUID()
             isLoadingLibraryHubs = false
             // Final projection once every library's hubs have landed.
-            projectAllLoadedItems()
+            projectAllLoadedItems(revalidateRanks: true)
             // Top Shelf shows Recently Added after Continue Watching, or alone when it is empty.
             refreshTopShelf()
 
@@ -1125,7 +1138,6 @@ class PlexDataStore: ObservableObject {
             if !HomeCollectionPins.pins.isEmpty {
                 Task {
                     await self.loadPinnedCollections(serverURL: serverURL, token: token)
-                    self.projectHomeItems()
                 }
             }
         }
@@ -1142,15 +1154,14 @@ class PlexDataStore: ObservableObject {
         await loadLibraryHubsIfNeeded()
     }
 
-    /// Fetches the first page of each pinned collection into `pinnedCollectionItems`;
-    /// callers project afterwards. Only pins in this server's Home video libraries are
-    /// asked for, or another server's pins answer 404 and get pruned.
+    /// Fetches the first page of each pinned collection and refreshes Home.
+    /// Only requests pins in this server's Home video libraries to avoid pruning another server's pins.
     /// A 404 unpins: PMS 1.43.4 answers 404 for a deleted collection and for one this
     /// profile cannot see. Any other error keeps the last items.
     /// Results are dropped if the pin store key or token changed mid-fetch. The key is
     /// `HomeCollectionPins.storageKey`, not `profileManager.selectedUserId`, which is nil
     /// on cold launch until `fetchHomeUsers` lands (10 to 28 s).
-    func loadPinnedCollections(serverURL: String, token: String) async {
+    private func loadPinnedCollections(serverURL: String, token: String) async {
         let pinStoreKey = HomeCollectionPins.storageKey
         let libraryUUIDs = Set(librariesPinnedToHome.filter(\.isVideoLibrary).map(\.uuid))
         let pins = HomeCollectionPins.pins.filter { libraryUUIDs.contains($0.libraryUUID) }
@@ -1183,6 +1194,7 @@ class PlexDataStore: ObservableObject {
         }
 
         guard HomeCollectionPins.storageKey == pinStoreKey,
+              authManager.selectedServerURL == serverURL,
               authManager.selectedServerToken == token else { return }
 
         for fetch in fetches {
@@ -1193,6 +1205,7 @@ class PlexDataStore: ObservableObject {
                 pinnedCollectionItems[fetch.pin.id] = items
             }
         }
+        projectHomeItems()
     }
 
     /// The `key` of every hub Plex promotes to Home for this library, which for
@@ -1233,6 +1246,39 @@ class PlexDataStore: ObservableObject {
         }
     }
 
+    private var homeCollectionKeys: Set<String> {
+        Set(homeItems.compactMap(\.plexCollectionRatingKey))
+    }
+
+    private func refreshRankedHomeCollections() {
+        rankedCollectionsTask?.cancel()
+        rankedCollectionsTask = nil
+        guard HomePosterRankings.enabled,
+              let serverURL = authManager.selectedServerURL,
+              let token = authManager.selectedServerToken else { return }
+        let keys = homeCollectionKeys
+        guard !keys.isEmpty else { return }
+        let profileKey = HomeCollectionPins.storageKey
+        rankedCollectionsTask = Task { [weak self, networkManager] in
+            let ranks = await PlexRankedCollections.fetch(keys, serverURL: serverURL, token: token,
+                                                         networkManager: networkManager)
+            guard !ranks.isEmpty, !Task.isCancelled, HomePosterRankings.enabled,
+                  let self, HomeCollectionPins.storageKey == profileKey,
+                  self.authManager.selectedServerURL == serverURL, self.authManager.selectedServerToken == token else { return }
+            func update(_ row: CachedHomeHub) -> CachedHomeHub {
+                guard let key = row.plexCollectionRatingKey, let ranked = ranks[key] else { return row }
+                var row = row
+                row.isRanked = ranked ? true : nil
+                return row
+            }
+            self.allHomeItems = self.allHomeItems.map(update)
+            let rail = self.homeItems.map(update)
+            if zip(rail, self.homeItems).contains(where: { $0.isRanked != $1.isRanked }) {
+                self.setHomeItems(rail)
+            }
+        }
+    }
+
     /// Applies one library's hub-fetch outcome. Failure (nil) keeps the last-known hubs.
     /// The disk write lives here because every successful fetch passes through (#315).
     private func noteLibraryHubFetchResult(key: String, hubs: [PlexHub]?) async {
@@ -1263,7 +1309,7 @@ class PlexDataStore: ObservableObject {
 
     // MARK: - Home projection
     // Builds `homeItems`, which Home and Settings read.
-    func projectHomeItems() {
+    func projectHomeItems(revalidateRanks: Bool = false) {
         // Home mirrors the server's own state. Measured on PMS 1.43.3:
         // - `PlexLibrary.hidden` (/library/sections) picks libraries: 0 pinned to Home,
         //   1 hidden from Home, 2 hidden from Home and the sidebar ("Pin to home").
@@ -1276,6 +1322,7 @@ class PlexDataStore: ObservableObject {
         var rail: CachedHomeRail = []
         var all: CachedHomeRail = []
         var carriedContinueWatching = false
+        let rankedKeys = Set((allHomeItems + homeItems).lazy.filter { $0.isRanked == true }.compactMap(\.plexCollectionRatingKey))
 
         // Continue Watching. Not gated on promotion: it is a global row that
         // every scoped `/hubs/promoted` call returns, and PMS already scopes its
@@ -1321,6 +1368,7 @@ class PlexDataStore: ObservableObject {
                     metas: metas
                 )
                 row.libraryKey = library.key
+                if let key = row.plexCollectionRatingKey, rankedKeys.contains(key) { row.isRanked = true }
                 all.append(row)
                 // Local subtractive filter — see `HomeRowSettings`.
                 if !HomeRowSettings.isHidden(hub.hubIdentifier) { rail.append(row) }
@@ -1347,6 +1395,7 @@ class PlexDataStore: ObservableObject {
                         metas: pinnedCollectionItems[pin.id] ?? []
                     )
                     row.libraryKey = library.key
+                    if rankedKeys.contains(pin.ratingKey) { row.isRanked = true }
                     rail.append(row)
                 case .carryOver:
                     if var cachedRow {
@@ -1363,8 +1412,12 @@ class PlexDataStore: ObservableObject {
         // persists it, so an early call would bake an empty Home into warm launches (#236).
         guard rail.count > (carriedContinueWatching ? 1 : 0) || didCompleteInitialHubFetch else { return }
 
+        let previousCollectionKeys = homeCollectionKeys
         allHomeItems = all
         setHomeItems(rail)
+        if revalidateRanks || homeCollectionKeys != previousCollectionKeys {
+            refreshRankedHomeCollections()
+        }
     }
 
     /// Whether a promoted hub belongs to the Continue Watching family, meaning
@@ -1493,8 +1546,8 @@ class PlexDataStore: ObservableObject {
     /// Refresh the home projection plus every currently-loaded library page
     /// projection. Used by the library-hub load path, which changes both the
     /// home's "Recently Added" rows and the per-library rows at once.
-    private func projectAllLoadedItems() {
-        projectHomeItems()
+    private func projectAllLoadedItems(revalidateRanks: Bool = false) {
+        projectHomeItems(revalidateRanks: revalidateRanks)
         for key in libraryHubs.keys {
             projectLibraryItems(forKey: key)
         }
@@ -1945,6 +1998,8 @@ class PlexDataStore: ObservableObject {
         hasLoadedLibraries = false
         libraryHubs.removeAll()
         promotedHubs.removeAll()
+        rankedCollectionsTask?.cancel()
+        rankedCollectionsTask = nil
         pinnedCollectionItems.removeAll()
         lastRecentlyAddedStamp = nil
         homeItems = []

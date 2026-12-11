@@ -194,6 +194,13 @@ final class ShelfRowCell: UICollectionViewCell {
     /// Set before `tilesHiddenForPreview`: only this tile hides (Skip Preview flies one tile).
     var previewHiddenItem: Int?
 
+    func fadeInPreviewRanks() {
+        guard tilesHiddenForPreview, !UIAccessibility.isReduceMotionEnabled else { return }
+        for case let cell as PosterCell in rowCollectionView.visibleCells where cell.contentView.isHidden {
+            cell.fadeInRankAfterPreview()
+        }
+    }
+
     /// `contentView`, so the cell stays laid out and focusable.
     private func applyPreviewHiding(to cell: UICollectionViewCell, item: Int?) {
         cell.contentView.isHidden = tilesHiddenForPreview && !(cell is PosterSkeletonCell)

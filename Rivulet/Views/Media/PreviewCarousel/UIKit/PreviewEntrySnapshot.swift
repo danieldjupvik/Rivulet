@@ -20,10 +20,11 @@ struct PreviewEntrySnapshot {
     ) -> PreviewEntrySnapshot? {
         let tile = cell as? PreviewSourceTile
         let art = tile?.previewArtworkView ?? cell
+        let source = tile?.previewSnapshotSourceView ?? cell
         let frame = art.convert(art.bounds, to: window)
         guard tile?.previewArtworkLoaded != false, frame.width > 1, frame.height > 1,
-              let snapshot = cell.resizableSnapshotView(
-                from: art.convert(art.bounds, to: cell),
+              let snapshot = source.resizableSnapshotView(
+                from: art.convert(art.bounds, to: source),
                 afterScreenUpdates: afterScreenUpdates, withCapInsets: .zero)
         else { return nil }
         return PreviewEntrySnapshot(
@@ -36,9 +37,14 @@ struct PreviewEntrySnapshot {
 @MainActor
 protocol PreviewSourceTile: UICollectionViewCell {
     var previewArtworkView: UIView { get }
+    var previewSnapshotSourceView: UIView { get }
     var previewCornerRadius: CGFloat { get }
     /// False while the tile still shows a placeholder.
     var previewArtworkLoaded: Bool { get }
+}
+
+extension PreviewSourceTile {
+    var previewSnapshotSourceView: UIView { self }
 }
 
 /// Clips a tile snapshot during the row to carousel morph. A snapshot view stretches to

@@ -14,6 +14,10 @@ final class PosterCell: UICollectionViewCell {
     private let posterView = TVPosterView()
 
     private let overlayContainer = UIView()
+    private var rankView: PosterRankView?
+    private var rankBadgeClearance: NSLayoutConstraint?
+    private var rankedArtworkView: UIImageView?
+    private var isRanked: Bool { rankView?.isHidden == false }
 
     /// A show's unwatched episodes.
     private let unwatchedBadge = SourceBadgeView(style: .onArtwork)
@@ -69,9 +73,10 @@ final class PosterCell: UICollectionViewCell {
 
     private var imageLoadTask: Task<Void, Never>?
     private var currentURL: URL?
-    /// True once real artwork is showing. `posterView.image` is never nil
-    /// (see `blankArtwork`), so it cannot answer this.
-    private var hasArtwork = false
+    private var artwork: UIImage? {
+        didSet { updateArtworkSurface() }
+    }
+    private var hasArtwork: Bool { artwork != nil }
 
     /// Stand-in for missing artwork. TVPosterView drops its focus-growth inset with a nil image,
     /// and keeps the geometry it derived from the stand-in when a cover of the same aspect replaces
@@ -299,6 +304,7 @@ final class PosterCell: UICollectionViewCell {
 
     func configure(item: PlexMetadata) {
         sourceBadge.text = nil
+        setRank(nil)
         setSquare(["artist", "album", "track"].contains(item.type ?? ""))
         let url = posterURL(for: item)
         failureTitleText = item.title
@@ -310,8 +316,9 @@ final class PosterCell: UICollectionViewCell {
     }
 
     /// MediaItem path. All artwork URLs are already resolved — no serverURL/token needed.
-    func configure(item: MediaItem) {
+    func configure(item: MediaItem, rank: Int? = nil) {
         sourceBadge.text = nil
+        setRank(rank, title: item.title)
         setSquare(item.isMusic == true)
         // Episodes and seasons show the show's poster, matching the Plex path.
         let url = item.grandparentArtwork?.poster
@@ -322,6 +329,66 @@ final class PosterCell: UICollectionViewCell {
         configureProgressBar(item: item)
         configureWatchedBadge(item: item)
         revealTrailingBadges(isFocused)
+    }
+
+    private func setRank(_ rank: Int?, title: String = "") {
+        let wasRanked = isRanked
+        rankView?.layer.removeAllAnimations()
+        rankView?.alpha = 1
+        if let rank {
+            let view = rankView ?? makeRankView()
+            view.setRank(rank)
+            view.isHidden = false
+            accessibilityLabel = String(localized: "Rank \(rank), \(title)")
+        } else {
+            rankView?.isHidden = true
+            accessibilityLabel = nil
+        }
+        rankBadgeClearance?.isActive = isRanked
+        if wasRanked != isRanked { updateArtworkSurface() }
+    }
+
+    func fadeInRankAfterPreview() {
+        guard let rankView, !rankView.isHidden else { return }
+        rankView.alpha = 0
+        UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
+            rankView.alpha = 1
+        }
+    }
+
+    private func makeRankView() -> PosterRankView {
+        let artworkView = UIImageView()
+        artworkView.contentMode = .scaleAspectFill
+        artworkView.isAccessibilityElement = false
+        artworkView.translatesAutoresizingMaskIntoConstraints = false
+        overlayContainer.insertSubview(artworkView, at: 0)
+        rankedArtworkView = artworkView
+
+        let view = PosterRankView()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.setContentCompressionResistancePriority(UILayoutPriority(751), for: .horizontal)
+        posterView.imageView.overlayContentView.insertSubview(view, aboveSubview: overlayContainer)
+        rankBadgeClearance = trailingBadges.leadingAnchor.constraint(greaterThanOrEqualTo: view.trailingAnchor, constant: 8)
+        let padding = PosterRankView.padding
+        NSLayoutConstraint.activate([
+            artworkView.topAnchor.constraint(equalTo: overlayContainer.topAnchor),
+            artworkView.bottomAnchor.constraint(equalTo: overlayContainer.bottomAnchor),
+            artworkView.leadingAnchor.constraint(equalTo: overlayContainer.leadingAnchor),
+            artworkView.trailingAnchor.constraint(equalTo: overlayContainer.trailingAnchor),
+            view.topAnchor.constraint(equalTo: overlayContainer.topAnchor, constant: padding.top),
+            view.leadingAnchor.constraint(equalTo: overlayContainer.leadingAnchor, constant: padding.left),
+            view.trailingAnchor.constraint(lessThanOrEqualTo: overlayContainer.trailingAnchor, constant: -padding.right)
+        ])
+        rankView = view
+        return view
+    }
+
+    private func updateArtworkSurface() {
+        // UIKit lifts its overlay in front of the image during focus. Share that
+        // surface so the rank and artwork have the same perspective and scale.
+        rankedArtworkView?.image = isRanked ? artwork : nil
+        let lockupImage = (isRanked ? nil : artwork) ?? tileBlankArtwork
+        if posterView.image !== lockupImage { posterView.image = lockupImage }
     }
 
     /// The title line (`PosterCaption.set`); call after `configure`.
@@ -348,7 +415,7 @@ final class PosterCell: UICollectionViewCell {
             posterWidthConstraint.constant = host.width
             posterHeightConstraint.constant = host.height
         }
-        if !hasArtwork { posterView.image = tileBlankArtwork }
+        if !hasArtwork || isRanked { updateArtworkSurface() }
     }
 
     override func prepareForReuse() {
@@ -378,6 +445,7 @@ final class PosterCell: UICollectionViewCell {
         progressInfoBar.reset()
         unwatchedBadge.text = nil
         sourceBadge.text = nil
+        setRank(nil)
         editionBadge.text = nil
         watchedGlyph.isHidden = true
         failureIcon.isHidden = true
@@ -421,8 +489,7 @@ final class PosterCell: UICollectionViewCell {
         // exit has artwork to fly to.
         let shape = RoundedPoster.Shape(tile: tile, scale: traitCollection.displayScale)
         if let cached = RoundedPoster.cached(for: url, shape: shape) {
-            posterView.image = cached
-            hasArtwork = true
+            artwork = cached
             hidePlaceholder()
             return
         }
@@ -438,8 +505,7 @@ final class PosterCell: UICollectionViewCell {
             await MainActor.run {
                 guard let self, self.currentURL == url else { return }
                 if let image {
-                    self.posterView.image = image
-                    self.hasArtwork = true
+                    self.artwork = image
                     self.hidePlaceholder()
                 } else {
                     self.clearArtwork()
@@ -450,8 +516,7 @@ final class PosterCell: UICollectionViewCell {
     }
 
     private func clearArtwork() {
-        posterView.image = tileBlankArtwork
-        hasArtwork = false
+        artwork = nil
     }
 
     /// Glass panel + (delayed) spinner while the artwork loads/retries.
@@ -729,6 +794,7 @@ final class PosterCell: UICollectionViewCell {
 
 extension PosterCell: PreviewSourceTile {
     var previewArtworkView: UIView { overlayContainer }
+    var previewSnapshotSourceView: UIView { isRanked ? overlayContainer : self }
     var previewCornerRadius: CGFloat { cornerRadius }
     var previewArtworkLoaded: Bool { hasArtwork }
 }

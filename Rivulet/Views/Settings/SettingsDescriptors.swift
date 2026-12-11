@@ -187,6 +187,10 @@ enum SettingsDescriptorStore {
             icon: "textformat",
             description: "Shows the title under posters."
         ),
+        "posterRanks": SettingDescriptor(
+            icon: "list.number",
+            description: "Shows numbers on Home posters when a Plex collection has the “ranked” label. The numbers follow the order of the items in the row."
+        ),
         "detailRating": SettingDescriptor(
             icon: "star.leadinghalf.filled",
             description: "Choose the one rating shown at the top of a movie or show's details. If a title doesn't have the rating you choose, Rotten Tomatoes is shown instead."
