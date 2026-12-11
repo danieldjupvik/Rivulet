@@ -20,12 +20,20 @@ struct PreviewEntrySnapshot {
     ) -> PreviewEntrySnapshot? {
         let tile = cell as? PreviewSourceTile
         let art = tile?.previewArtworkView ?? cell
-        let frame = art.convert(art.bounds, to: window)
-        guard tile?.previewArtworkLoaded != false, frame.width > 1, frame.height > 1,
-              let snapshot = cell.resizableSnapshotView(
-                from: art.convert(art.bounds, to: cell),
-                afterScreenUpdates: afterScreenUpdates, withCapInsets: .zero)
-        else { return nil }
+        let bounds = tile?.previewArtworkBounds ?? art.bounds
+        let frame = art.convert(bounds, to: window)
+        guard tile?.previewArtworkLoaded != false, frame.width > 1, frame.height > 1 else { return nil }
+
+        var source: UIView = cell
+        var crop = art.convert(bounds, to: cell)
+        // Capture overhang from the shelf, including when the carousel covers it on return.
+        if bounds != art.bounds, !cell.bounds.contains(crop), let parent = cell.superview {
+            source = parent
+            crop = art.convert(bounds, to: parent)
+        }
+        guard let snapshot = source.resizableSnapshotView(from: crop,
+                                                          afterScreenUpdates: afterScreenUpdates,
+                                                          withCapInsets: .zero) else { return nil }
         return PreviewEntrySnapshot(
             itemIndex: itemIndex, sourceFrame: frame, snapshotView: snapshot,
             cornerRadius: tile?.previewCornerRadius ?? 16)
@@ -36,9 +44,15 @@ struct PreviewEntrySnapshot {
 @MainActor
 protocol PreviewSourceTile: UICollectionViewCell {
     var previewArtworkView: UIView { get }
+    /// Capture rectangle in `previewArtworkView` coordinates.
+    var previewArtworkBounds: CGRect { get }
     var previewCornerRadius: CGFloat { get }
     /// False while the tile still shows a placeholder.
     var previewArtworkLoaded: Bool { get }
+}
+
+extension PreviewSourceTile {
+    var previewArtworkBounds: CGRect { previewArtworkView.bounds }
 }
 
 /// Clips a tile snapshot during the row to carousel morph. A snapshot view stretches to
