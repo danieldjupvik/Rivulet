@@ -355,7 +355,6 @@ final class ShelfRowCell: UICollectionViewCell {
                    initialOffset: CGFloat,
                    panelOvershoot: (left: CGFloat, right: CGFloat) = (0, 0),
                    captionHeight: CGFloat = 0,
-                   featuredIndexOfItem: ((MediaItemRef) -> Int?)? = nil,
                    contentTokenPrefix: ((Int) -> Int)? = nil,
                    identities: [String] = []) {
         boundIdentities = identities
@@ -389,8 +388,8 @@ final class ShelfRowCell: UICollectionViewCell {
             // cross-dissolve instead of a hard-cut reload. First binds and
             // post-reuse binds stay instant — fading those would flash every
             // row scrolled into view.
-            let isVisibleRebind = hasBoundContent && !kindChanged && window != nil
-            let preservesFeaturedPosition = kind == .featured && hasBoundContent && !kindChanged
+            let isRebind = hasBoundContent && !kindChanged
+            let preservesFeaturedPosition = isRebind && kind == .featured
             let canReconfigure = preservesFeaturedPosition && !forceReload && !batchUpdateInFlight
                 && realCount == self.realCount && hasSkeleton == self.hasSkeleton
                 && rowCollectionView.numberOfItems(inSection: 0) == displayCount
@@ -399,24 +398,22 @@ final class ShelfRowCell: UICollectionViewCell {
             self.hasSkeleton = hasSkeleton
             hasBoundContent = true
             forceReload = false
-            if canReconfigure {
-                let focusDestination = refreshedFeaturedFocusIndex(using: featuredIndexOfItem, onlyIfMoved: true)
-                UIView.performWithoutAnimation {
-                    rowCollectionView.reconfigureItems(at: (0..<realCount).map { IndexPath(item: $0, section: 0) })
-                }
-                if let focusDestination { restoreRefreshedFeaturedFocus(at: focusDestination) }
-                return
-            }
-            let applyContent = {
+            let applyContent = { [weak self] in
+                guard let self else { return }
                 let focusDestination = preservesFeaturedPosition
-                    ? self.refreshedFeaturedFocusIndex(using: featuredIndexOfItem)
+                    ? self.refreshedFeaturedFocusIndex(onlyIfMoved: canReconfigure)
                     : nil
-                let preservesActiveScroll = preservesFeaturedPosition && self.isFeaturedScrollActive
-                let offset = preservesFeaturedPosition ? self.rowCollectionView.contentOffset.x : initialOffset
-                self.rowCollectionView.reloadData()
-                self.rowCollectionView.layoutIfNeeded()
-                if !preservesFeaturedPosition || (!preservesActiveScroll && !self.isFeaturedScrollActive) {
-                    self.setOffset(clampedTo: offset)
+                if canReconfigure {
+                    let paths = (0..<realCount).map { IndexPath(item: $0, section: 0) }
+                    UIView.performWithoutAnimation { self.rowCollectionView.reconfigureItems(at: paths) }
+                } else {
+                    let scrolling = preservesFeaturedPosition && self.isFeaturedScrollActive
+                    let offset = preservesFeaturedPosition ? self.rowCollectionView.contentOffset.x : initialOffset
+                    self.rowCollectionView.reloadData()
+                    self.rowCollectionView.layoutIfNeeded()
+                    if !preservesFeaturedPosition || (!scrolling && !self.isFeaturedScrollActive) {
+                        self.setOffset(clampedTo: offset)
+                    }
                 }
                 if let focusDestination { self.restoreRefreshedFeaturedFocus(at: focusDestination) }
             }
@@ -425,7 +422,7 @@ final class ShelfRowCell: UICollectionViewCell {
                 // the reload from its completion instead. The counts are
                 // already committed above, so the deferred pass is current.
                 deferredApply = applyContent
-            } else if isVisibleRebind && !preservesFeaturedPosition {
+            } else if isRebind && kind != .featured && window != nil {
                 UIView.transition(with: rowCollectionView,
                                   duration: 0.35,
                                   options: [.transitionCrossDissolve, .allowUserInteraction],
@@ -438,11 +435,11 @@ final class ShelfRowCell: UICollectionViewCell {
         }
     }
 
-    private func refreshedFeaturedFocusIndex(using indexOfItem: ((MediaItemRef) -> Int?)?,
-                                            onlyIfMoved: Bool = false) -> Int? {
-        guard let indexOfItem, let focusedIndex = TileLongPress.focusedCell(in: rowCollectionView),
-              let cell = rowCollectionView.cellForItem(at: focusedIndex) as? FeaturedMediaCell,
-              let item = cell.representedItem, let destination = indexOfItem(item),
+    private func refreshedFeaturedFocusIndex(onlyIfMoved: Bool) -> Int? {
+        guard let focusedIndex = TileLongPress.focusedCell(in: rowCollectionView),
+              let cell = rowCollectionView.cellForItem(at: focusedIndex),
+              let shown = vendedIdentity.object(forKey: cell) as String?,
+              let destination = boundIdentities.firstIndex(of: shown),
               !onlyIfMoved || destination != focusedIndex.item else { return nil }
         return destination
     }
@@ -682,11 +679,8 @@ final class ShelfRowCell: UICollectionViewCell {
     /// offset is mid-glide and would round to a stale column under held
     /// presses).
     private func snappedOffset(toShow itemIndex: Int, from savedOffset: CGFloat? = nil) -> CGFloat {
-        let scrollTarget: CGFloat? = if tileKind == .featured {
-            featuredScrollTargetX
-        } else {
-            offsetLink == nil ? nil : animTargetX
-        }
+        let drivenTarget = offsetLink == nil ? nil : animTargetX
+        let scrollTarget = tileKind == .featured ? nativeScroll.targetOffset?.x : drivenTarget
         let currentColumn = column(for: savedOffset ?? scrollTarget ?? rowCollectionView.contentOffset.x)
         let proposedColumn = min(max(currentColumn, itemIndex - (visibleCount - 1)), itemIndex)
         let clampedColumn = min(max(0, proposedColumn), maxColumn())
@@ -807,9 +801,7 @@ extension ShelfRowCell: UICollectionViewDataSource, UICollectionViewDelegate {
         let target = next.map { snappedOffset(toShow: $0.item) } ?? collectionView.contentOffset.x
         updateHeaderLift(focusedItem: next?.item, offset: target, coordinator: coordinator)
         guard let next else {
-            if tileKind == .featured {
-                nativeScroll.focusChanged(to: context.nextFocusedView, target: nil)
-            }
+            if tileKind == .featured { nativeScroll.focusChanged(to: context.nextFocusedView, target: nil) }
             return
         }
         lastFocusedItemIndex = next.item

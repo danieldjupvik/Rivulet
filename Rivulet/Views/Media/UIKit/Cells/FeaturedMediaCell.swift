@@ -41,7 +41,6 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
     private lazy var logoWidth = logoView.widthAnchor.constraint(equalToConstant: 0)
     private lazy var logoHeight = logoView.heightAnchor.constraint(equalToConstant: 0)
     private var artworkTint: UIColor?
-    private(set) var representedItem: MediaItemRef?
     private var displayedArtworkURL: URL?
     private var artworkTask: Task<Void, Never>?
     private var logoTask: Task<Void, Never>?
@@ -131,7 +130,6 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
     func configure(item: MediaItem, imageCache: ImageCacheManager = .shared) {
         artworkTask?.cancel()
         logoTask?.cancel()
-        representedItem = item.ref
         titleLabel.text = item.title
         let genres = (item.genres ?? []).filter { !$0.isEmpty }.prefix(2)
         let metadata = ([item.kind.titleKindLabel] + genres)
@@ -167,7 +165,6 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
         super.prepareForReuse()
         artworkTask?.cancel()
         logoTask?.cancel()
-        representedItem = nil
         nativeFocusTransition = nil
         artworkView.image = Self.placeholder
         displayedArtworkURL = nil
@@ -251,28 +248,28 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
     var previewArtworkLoaded: Bool { artworkView.image != nil && artworkView.image !== Self.placeholder }
 
     private func loadArtwork(_ artwork: MediaArtwork, cache: ImageCacheManager) {
-        var seen = Set<URL>()
-        let artworkRequests: [(URL?, ImageQuality)] = [
+        let candidates: [(URL?, ImageQuality)] = [
             (artwork.square, .featuredSquare), (artwork.backdrop, .featuredBackdrop), (artwork.poster, .featured),
         ]
-        let requests = artworkRequests.compactMap { url, quality -> ArtworkRequest? in
-            guard let url, seen.insert(url).inserted else { return nil }
-            return (url, quality)
+        var requests: [ArtworkRequest] = []
+        var cached: LoadedArtwork?
+        for (url, quality) in candidates {
+            guard let url, !requests.contains(where: { $0.url == url }) else { continue }
+            requests.append((url, quality))
+            if let image = cache.cachedImage(for: url, quality: quality)
+                ?? (url == displayedArtworkURL ? artworkView.image : nil)
+                ?? (quality == .featured ? cache.cachedImage(for: url) : nil) {
+                cached = ((url, quality), image)
+                break
+            }
         }
-        let currentURL = displayedArtworkURL
-        let currentImage = artworkView.image
-        let cached = requests.enumerated().lazy.compactMap { index, request in
-            let image = cache.cachedImage(for: request.url, quality: request.quality)
-                ?? (request.url == currentURL ? currentImage : nil)
-                ?? (request.quality == .featured ? cache.cachedImage(for: request.url) : nil)
-            return image.map { (index: index, url: request.url, image: $0) }
-        }.first
-        displayedArtworkURL = cached?.url
+        displayedArtworkURL = cached?.request.url
         let image = cached?.image ?? Self.placeholder
-        if currentImage !== image { artworkView.image = image }
+        let changed = artworkView.image !== image
+        if changed { artworkView.image = image }
         let tint = cached.flatMap { ArtworkTint.cached(for: $0.image) }
-        if currentImage !== image || tint != nil { setFooterColor(tint) }
-        let pending = requests.prefix(cached.map { $0.index + 1 } ?? requests.count)
+        if changed || tint != nil { setFooterColor(tint) }
+        let pending = requests[...]
         guard let first = pending.first else { return }
         artworkTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
@@ -288,17 +285,15 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
                     var startedFallback = false
                     for await result in group {
                         guard !Task.isCancelled else { return }
-                        guard let result else {
-                            if !startedFallback {
-                                startedFallback = true
-                                group.addTask { await Self.firstAvailableArtwork(in: pending.dropFirst(), cache: cache) }
+                        if let result {
+                            await self?.showArtwork(result.image, from: result.request.url)
+                            if result.request.quality == .featuredSquare {
+                                group.cancelAll()
+                                break
                             }
-                            continue
-                        }
-                        await self?.showArtwork(result.image, from: result.request.url)
-                        if result.request.quality == .featuredSquare {
-                            group.cancelAll()
-                            break
+                        } else if !startedFallback {
+                            startedFallback = true
+                            group.addTask { await Self.firstAvailableArtwork(in: pending.dropFirst(), cache: cache) }
                         }
                     }
                 }

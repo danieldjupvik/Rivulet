@@ -11,6 +11,49 @@ import UIKit
 struct FeaturedShelfTests {
     private let movieLabel = String(localized: "Movie")
 
+    private func mediaItem(_ metadata: PlexMetadata) -> MediaItem {
+        PlexMediaMapper.item(metadata, providerID: "plex:server", serverURL: "https://example.com", authToken: "token")
+    }
+
+    private func makeCacheDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    private func solidImage(_ color: UIColor, size: CGSize = CGSize(width: 16, height: 20)) -> UIImage {
+        UIGraphicsImageRenderer(size: size, format: .layeredArtwork(scale: 1)).image {
+            color.setFill()
+            $0.fill($0.format.bounds)
+        }
+    }
+
+    private func makeCell() -> FeaturedMediaCell {
+        FeaturedMediaCell(frame: CGRect(x: 0, y: 0, width: 600, height: 760))
+    }
+
+    private func makeRow(y: CGFloat = 100,
+                         configure: @escaping (FeaturedMediaCell, Int) -> Void = { _, _ in }) -> ShelfRowCell {
+        let row = ShelfRowCell(frame: CGRect(x: 0, y: y, width: 1920, height: 808))
+        row.cellProvider = { collection, path in
+            let cell = collection.dequeueReusableCell(withReuseIdentifier: FeaturedMediaCell.reuseID,
+                                                      for: path) as! FeaturedMediaCell
+            configure(cell, path.item)
+            return cell
+        }
+        return row
+    }
+
+    private func show(_ view: UIView, in host: UIViewController) throws -> TestKeyWindow {
+        let window = try TestKeyWindow(rootViewController: host)
+        host.view.addSubview(view)
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        view.layoutIfNeeded()
+        (view as? ShelfRowCell)?.rowCollectionView.layoutIfNeeded()
+        return window
+    }
+
     private func footerContent(in artwork: UIImageView) throws -> UIView {
         try #require(artwork.overlayContentView.subviews.first { view in
             view.subviews.contains { $0 is MediaProgressInfoBar }
@@ -40,8 +83,7 @@ struct FeaturedShelfTests {
         }
         """#
         let metadata = try JSONDecoder().decode(PlexMetadata.self, from: Data(json.utf8))
-        let item = PlexMediaMapper.item(metadata, providerID: "plex:server", serverURL: "https://example.com",
-                                        authToken: "token")
+        let item = mediaItem(metadata)
         let hub = CachedHomeHub(id: "hub", title: "Julefilmer", isContinueWatching: false, hubKey: nil,
                                 hubIdentifier: "movie.curated.1.1", totalSize: nil, items: [item])
         let cached = try JSONDecoder().decode(CachedHomeHub.self, from: JSONEncoder().encode(hub))
@@ -66,8 +108,7 @@ struct FeaturedShelfTests {
     @Test(arguments: [false, true])
     func ignoresSquareArtworkOnStandardShelves(isContinueWatching: Bool) {
         func token(for movie: PlexMetadata) -> Int {
-            let item = PlexMediaMapper.item(movie, providerID: "plex:server", serverURL: "https://example.com",
-                                            authToken: "token")
+            let item = mediaItem(movie)
             let section = HomeSectionData.hub(id: .hub("test"), title: "Movies", items: [item],
                                               isContinueWatching: isContinueWatching, hubKey: nil, hubIdentifier: nil)
             return PlexHomeViewController.shelfContentToken(section)
@@ -86,8 +127,7 @@ struct FeaturedShelfTests {
     @Test
     func featuredArtworkAndFooterChangesInvalidateTheShelf() {
         func token(for movie: PlexMetadata) -> Int {
-            let item = PlexMediaMapper.item(movie, providerID: "plex:server", serverURL: "https://example.com",
-                                            authToken: "token")
+            let item = mediaItem(movie)
             var section = HomeSectionData.hub(id: .hub("curated"), title: "Julefilmer", items: [item],
                                               isContinueWatching: false, hubKey: nil, hubIdentifier: "movie.curated")
             section.isFeatured = true
@@ -114,9 +154,8 @@ struct FeaturedShelfTests {
         let metadata = PlexMetadata(ratingKey: "7", type: "movie", title: "A Movie With a Long Title",
                                     Genre: [PlexTag(tag: ""), PlexTag(tag: "Comedy"), PlexTag(tag: "Adventure"),
                                             PlexTag(tag: "Drama")])
-        let item = PlexMediaMapper.item(metadata, providerID: "plex:server", serverURL: "https://example.com",
-                                        authToken: "token")
-        let cell = FeaturedMediaCell(frame: CGRect(x: 0, y: 0, width: 600, height: 760))
+        let item = mediaItem(metadata)
+        let cell = makeCell()
         cell.configure(item: item)
 
         let artwork = try #require(cell.previewArtworkView as? UIImageView)
@@ -134,9 +173,8 @@ struct FeaturedShelfTests {
     @Test
     func labelsAFeaturedCollectionUsingItsMediaKind() throws {
         let metadata = PlexMetadata(ratingKey: "8", type: "collection", title: "Holiday Movies")
-        let item = PlexMediaMapper.item(metadata, providerID: "plex:server", serverURL: "https://example.com",
-                                        authToken: "token")
-        let cell = FeaturedMediaCell(frame: CGRect(x: 0, y: 0, width: 600, height: 760))
+        let item = mediaItem(metadata)
+        let cell = makeCell()
         cell.configure(item: item)
 
         let artwork = try #require(cell.previewArtworkView as? UIImageView)
@@ -188,27 +226,19 @@ struct FeaturedShelfTests {
     func updatesFooterTintWhenArtworkChangesAtTheSameURL(warmReplacement: Bool) async throws {
         var metadata = PlexMetadata(ratingKey: "7", type: "movie", title: "North Point")
         metadata.thumb = "/library/metadata/7/thumb"
-        let item = PlexMediaMapper.item(metadata, providerID: "plex:server", serverURL: "https://example.com",
-                                        authToken: "test")
+        let item = mediaItem(metadata)
         let poster = try #require(item.artwork.poster)
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let directory = try makeCacheDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent(ImageQuality.featured.requestURL(for: poster).absoluteString.sha256Hash())
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 20), format: .layeredArtwork(scale: 1))
         func writePoster(_ color: UIColor) throws {
-            let data = renderer.pngData { context in
-                color.setFill()
-                context.fill(renderer.format.bounds)
-            }
+            let data = try #require(solidImage(color).pngData())
             try data.write(to: file, options: .atomic)
         }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [FeaturedArtworkProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = FeaturedArtworkProtocol.makeSession()
         defer { session.invalidateAndCancel() }
 
-        let cell = FeaturedMediaCell(frame: CGRect(x: 0, y: 0, width: 600, height: 760))
+        let cell = makeCell()
         defer { cell.prepareForReuse() }
         let artwork = try #require(cell.previewArtworkView as? UIImageView)
         let fade = try #require(artwork.overlayContentView.subviews.compactMap { $0 as? GradientView }.first)
@@ -242,20 +272,16 @@ struct FeaturedShelfTests {
         metadata.Image = [PlexImage(type: "backgroundSquare", url: "\(path)/squareArt")]
         metadata.art = hasBackdrop ? "\(path)/art" : nil
         metadata.thumb = "\(path)/thumb"
-        let item = PlexMediaMapper.item(metadata, providerID: "plex:server", serverURL: "https://example.com",
-                                        authToken: "test")
+        let item = mediaItem(metadata)
         let square = try #require(item.artwork.square)
         let fallback = try #require(hasBackdrop ? item.artwork.backdrop : item.artwork.poster)
         let quality: ImageQuality = hasBackdrop ? .featuredBackdrop : .featured
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let directory = try makeCacheDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [FeaturedArtworkProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = FeaturedArtworkProtocol.makeSession()
         defer { session.invalidateAndCancel() }
         let cache = ImageCacheManager(cacheDirectory: directory, session: session)
-        let cell = FeaturedMediaCell(frame: CGRect(x: 0, y: 0, width: 600, height: 760))
+        let cell = makeCell()
         defer { cell.prepareForReuse() }
 
         cell.configure(item: item, imageCache: cache)
@@ -278,8 +304,7 @@ struct FeaturedShelfTests {
     @Test(arguments: [false, true])
     func cropsCachedFeaturedBackdropAtTheDisplaySize(isSVG: Bool) async throws {
         let url = try #require(URL(string: "http://127.0.0.1:9/library/metadata/\(UUID())/art?X-Plex-Token=test"))
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let directory = try makeCacheDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let quality = ImageQuality.featuredBackdrop
         let sized = quality.requestURL(for: url)
@@ -292,12 +317,8 @@ struct FeaturedShelfTests {
             </svg>
             """.utf8)
         } else {
-            let renderer = UIGraphicsImageRenderer(size: CGSize(width: 3840, height: 2160),
-                                                    format: .layeredArtwork(scale: 1))
-            bytes = renderer.jpegData(withCompressionQuality: 0.8) {
-                UIColor.systemBlue.setFill()
-                $0.fill(CGRect(x: 0, y: 0, width: 3840, height: 2160))
-            }
+            let image = solidImage(.systemBlue, size: CGSize(width: 3840, height: 2160))
+            bytes = try #require(image.jpegData(compressionQuality: 0.8))
         }
         try bytes.write(to: file)
 
@@ -326,11 +347,10 @@ struct FeaturedShelfTests {
 
     @Test
     func fitsClearLogosToTheirAspectRatioAtTheBottomOfTheTitleSlot() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let directory = try makeCacheDirectory()
         let cache = ImageCacheManager(cacheDirectory: directory)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let cell = FeaturedMediaCell(frame: CGRect(x: 0, y: 0, width: 600, height: 760))
+        let cell = makeCell()
         let artwork = try #require(cell.previewArtworkView as? UIImageView)
         let footerViews = try footerContent(in: artwork).subviews
         let logo = try #require(footerViews.compactMap { $0 as? UIImageView }.first { !($0 is WatchedGlyphView) })
@@ -344,15 +364,11 @@ struct FeaturedShelfTests {
         ] {
             var metadata = PlexMetadata(ratingKey: "7", type: "movie", title: "North Point")
             metadata.Image = [PlexImage(type: "clearLogo", url: "/logo-\(Int(source.width)).png")]
-            let item = PlexMediaMapper.item(metadata, providerID: "plex:server", serverURL: "https://example.com",
-                                            authToken: "token")
+            let item = mediaItem(metadata)
             let url = try #require(item.artwork.logo)
             let key = ImageQuality.thumb.requestURL(for: url).absoluteString.sha256Hash()
-            let renderer = UIGraphicsImageRenderer(size: source, format: .layeredArtwork(scale: 1))
-            try renderer.pngData {
-                UIColor.white.setFill()
-                $0.fill(renderer.format.bounds)
-            }.write(to: directory.appendingPathComponent(key))
+            let data = try #require(solidImage(.white, size: source).pngData())
+            try data.write(to: directory.appendingPathComponent(key))
             try #require(await cache.image(for: url) != nil)
 
             cell.configure(item: item, imageCache: cache)
@@ -367,11 +383,9 @@ struct FeaturedShelfTests {
     func fitsPlaybackStateBelowAnUnchangingTitleAndMetadata() throws {
         var metadata = PlexMetadata(ratingKey: "7", type: "movie", title: "North Point",
                                     Genre: [PlexTag(tag: "Drama")], duration: 7_200_000)
-        let cell = FeaturedMediaCell(frame: CGRect(x: 0, y: 0, width: 600, height: 760))
+        let cell = makeCell()
         func configure() {
-            let item = PlexMediaMapper.item(metadata, providerID: "plex:server", serverURL: "https://example.com",
-                                            authToken: "token")
-            cell.configure(item: item)
+            cell.configure(item: mediaItem(metadata))
             cell.layoutIfNeeded()
         }
         configure()
@@ -436,14 +450,9 @@ struct FeaturedShelfTests {
 
     @Test
     func laysOutThreeAcrossAndRestoresAnItemAtTheSavedOffset() throws {
-        let row = ShelfRowCell(frame: CGRect(x: 0, y: 0, width: 1920, height: 808))
-        let inner = try #require(row.rowCollectionView)
         var tileTitle = "Before refresh"
-        row.cellProvider = { collection, path in
-            let cell = collection.dequeueReusableCell(withReuseIdentifier: FeaturedMediaCell.reuseID, for: path)
-            cell.accessibilityLabel = tileTitle
-            return cell
-        }
+        let row = makeRow(y: 0) { cell, _ in cell.accessibilityLabel = tileTitle }
+        let inner = try #require(row.rowCollectionView)
         row.configure(kind: .featured, realCount: 4, hasSkeleton: false, contentToken: 1, initialOffset: 600)
         row.layoutIfNeeded()
         inner.layoutIfNeeded()
@@ -500,22 +509,14 @@ struct FeaturedShelfTests {
 
     @Test(ExclusiveKeyWindowTrait())
     func firstFeaturedCardStaysAlignedWhenPreparedRowEntersWindow() throws {
-        let host = UIViewController()
-        let window = try TestKeyWindow(rootViewController: host)
-        let row = ShelfRowCell(frame: CGRect(x: 0, y: 160, width: 1920, height: 808))
+        let row = makeRow(y: 160)
         let inner = try #require(row.rowCollectionView)
-        row.cellProvider = { collection, path in
-            collection.dequeueReusableCell(withReuseIdentifier: FeaturedMediaCell.reuseID, for: path)
-        }
         row.configure(kind: .featured, realCount: 6, hasSkeleton: false, contentToken: 1, initialOffset: 0)
 
+        let host = UIViewController()
         host.additionalSafeAreaInsets.left = 80
-        host.view.addSubview(row)
-        window.makeKeyAndVisible()
+        let window = try show(row, in: host)
         defer { window.restorePreviousWindow() }
-        host.view.layoutIfNeeded()
-        row.layoutIfNeeded()
-        inner.layoutIfNeeded()
 
         try #require(inner.safeAreaInsets.left > 0)
         let first = try #require(inner.layoutAttributesForItem(at: IndexPath(item: 0, section: 0)))
@@ -527,8 +528,7 @@ struct FeaturedShelfTests {
     @Test
     func featuredPreviewWithoutSourceFrameLeavesMorphCardUnconfigured() throws {
         let metadata = PlexMetadata(ratingKey: "7", type: "movie", title: "North Point")
-        let item = PlexMediaMapper.item(metadata, providerID: "plex:server", serverURL: "https://example.com",
-                                        authToken: "token")
+        let item = mediaItem(metadata)
         let controller = PreviewCarouselViewController(
             items: [item], selectedIndex: 0, sourceFrame: .zero,
             sourceTarget: PreviewSourceTarget(rowID: "featured", itemID: "7"), onDismiss: { _ in })
@@ -541,29 +541,17 @@ struct FeaturedShelfTests {
 
     @Test(ExclusiveKeyWindowTrait())
     func featuredPreviewSnapshotsPreserveBothShelfAndCarouselIndices() throws {
-        let host = UIViewController()
-        let window = try TestKeyWindow(rootViewController: host)
-        let row = ShelfRowCell(frame: CGRect(x: 0, y: 100, width: 1920, height: 808))
+        let row = makeRow()
         let inner = try #require(row.rowCollectionView)
-        row.cellProvider = { collection, path in
-            collection.dequeueReusableCell(withReuseIdentifier: FeaturedMediaCell.reuseID, for: path)
-        }
         row.configure(kind: .featured, realCount: 3, hasSkeleton: false, contentToken: 1, initialOffset: 0)
-        host.view.addSubview(row)
-        window.makeKeyAndVisible()
+        let window = try show(row, in: UIViewController())
         defer { window.restorePreviousWindow() }
-        host.view.layoutIfNeeded()
-        inner.layoutIfNeeded()
 
         let cells = try (0..<3).map { index in
             try #require(inner.cellForItem(at: IndexPath(item: index, section: 0)) as? FeaturedMediaCell)
         }
         let artwork = try cells.map { try #require($0.previewArtworkView as? UIImageView) }
-        let loaded = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 20), format: .layeredArtwork(scale: 1))
-            .image { context in
-                UIColor.blue.setFill()
-                context.fill(context.format.bounds)
-            }
+        let loaded = solidImage(.blue)
         let placeholder = artwork[2].image
         artwork[0].image = loaded
         artwork[2].image = loaded
@@ -595,35 +583,26 @@ struct FeaturedShelfTests {
     }
 
     private func checkFeaturedReorder(destination: Int, grows: Bool, reuse: Bool) async throws {
-        let host = UIViewController()
-        let window = try TestKeyWindow(rootViewController: host)
-        let row = ShelfRowCell(frame: CGRect(x: 0, y: 100, width: 1920, height: 808))
-        let inner = try #require(row.rowCollectionView)
-        host.view.addSubview(row)
         var items = (0..<5).map { index in
             let metadata = PlexMetadata(ratingKey: String(index), type: "movie", title: "Movie \(index)")
-            return PlexMediaMapper.item(metadata, providerID: "plex:server", serverURL: "https://example.com",
-                                        authToken: "token")
+            return mediaItem(metadata)
         }
-        row.cellProvider = { collection, path in
-            let cell = collection.dequeueReusableCell(withReuseIdentifier: FeaturedMediaCell.reuseID,
-                                                      for: path) as! FeaturedMediaCell
-            cell.configure(item: items[path.item])
-            return cell
-        }
+        let row = makeRow { cell, index in cell.configure(item: items[index]) }
+        let inner = try #require(row.rowCollectionView)
         row.tileIdentity = { items[safe: $0]?.ref.itemID }
-        row.liveIdentity = { items[safe: $0]?.ref.itemID }
+        row.liveIdentity = row.tileIdentity
+        func bind(token: Int, offset: CGFloat = 0) {
+            row.configure(kind: .featured, realCount: items.count, hasSkeleton: false, contentToken: token,
+                          initialOffset: offset, identities: items.map(\.ref.itemID))
+        }
         if reuse {
-            row.configure(kind: .featured, realCount: items.count, hasSkeleton: false, contentToken: 1, initialOffset: 600)
+            bind(token: 1, offset: 600)
             row.prepareForReuse()
         }
-        row.configure(kind: .featured, realCount: items.count, hasSkeleton: false, contentToken: 1, initialOffset: 0)
+        bind(token: 1)
         #expect(inner.contentOffset.x == 0)
-        window.makeKeyAndVisible()
+        let window = try show(row, in: UIViewController())
         defer { window.restorePreviousWindow() }
-        host.view.layoutIfNeeded()
-        row.layoutIfNeeded()
-        inner.layoutIfNeeded()
         let system = try #require(UIFocusSystem.focusSystem(for: row))
         let original = try #require(inner.cellForItem(at: IndexPath(item: 0, section: 0)))
         system.requestFocusUpdate(to: original)
@@ -633,14 +612,12 @@ struct FeaturedShelfTests {
         let movie = items.removeFirst()
         if grows {
             let metadata = PlexMetadata(ratingKey: "new", type: "movie", title: "New Movie")
-            items.insert(PlexMediaMapper.item(metadata, providerID: "plex:server", serverURL: "https://example.com",
-                                              authToken: "token"), at: 0)
+            items.insert(mediaItem(metadata), at: 0)
         }
         items.insert(movie, at: destination)
-        row.configure(kind: .featured, realCount: items.count, hasSkeleton: false, contentToken: 2, initialOffset: 0,
-                      featuredIndexOfItem: { ref in items.firstIndex { $0.ref == ref } })
+        bind(token: 2)
         try await waitForPlayerCondition { row.focusedItemIndex() == destination }
-        #expect((system.focusedItem as? FeaturedMediaCell)?.representedItem == movie.ref)
+        #expect((system.focusedItem as? FeaturedMediaCell)?.accessibilityLabel == movie.title)
         var selected: MediaItemRef?
         row.onSelect = { selected = items[$0].ref }
         let focusedIndex = try #require(row.focusedItemIndex())
@@ -650,13 +627,9 @@ struct FeaturedShelfTests {
 
     @Test(ExclusiveKeyWindowTrait(), arguments: [UIFocusHeading.left, .right, .up, .down])
     func directionalFocusEntryKeepsFooterCounterScaleInSync(heading: UIFocusHeading) async throws {
-        let host = UIViewController()
-        let window = try TestKeyWindow(rootViewController: host)
         let cell = FeaturedMediaCell(frame: CGRect(x: 80, y: 100, width: 600, height: 760))
-        host.view.addSubview(cell)
-        window.makeKeyAndVisible()
+        let window = try show(cell, in: UIViewController())
         defer { window.restorePreviousWindow() }
-        cell.layoutIfNeeded()
 
         let art = try #require(cell.previewArtworkView as? UIImageView)
         let footer = try footerContent(in: art)
@@ -686,38 +659,26 @@ struct FeaturedShelfTests {
     func featuredFooterStaysOnArtworkDuringFocus(isWatched: Bool) async throws {
         final class Host: UIViewController {
             var target: UIView?
-
             override var preferredFocusEnvironments: [UIFocusEnvironment] {
                 target.map { [$0] } ?? super.preferredFocusEnvironments
             }
         }
         let host = Host()
-        let window = try TestKeyWindow(rootViewController: host)
-        let row = ShelfRowCell(frame: CGRect(x: 0, y: 100, width: 1920, height: 808))
-        let inner = try #require(row.rowCollectionView)
-        host.view.addSubview(row)
-        row.cellProvider = { collection, path in
-            let cell = collection.dequeueReusableCell(withReuseIdentifier: FeaturedMediaCell.reuseID,
-                                                      for: path) as! FeaturedMediaCell
-            var metadata = PlexMetadata(ratingKey: String(path.item), type: "movie", title: "North Point",
+        let row = makeRow { cell, index in
+            var metadata = PlexMetadata(ratingKey: String(index), type: "movie", title: "North Point",
                                         duration: 7_200_000)
-            metadata.editionTitle = path.item == 0 ? "Extended Edition" : "Theatrical Cut"
+            metadata.editionTitle = index == 0 ? "Extended Edition" : "Theatrical Cut"
             if isWatched {
                 metadata.viewCount = 1
             } else {
                 metadata.viewOffset = 1_200_000
             }
-            let item = PlexMediaMapper.item(metadata, providerID: "plex:server", serverURL: "https://example.com",
-                                            authToken: "token")
-            cell.configure(item: item)
-            return cell
+            cell.configure(item: mediaItem(metadata))
         }
+        let inner = try #require(row.rowCollectionView)
         row.configure(kind: .featured, realCount: 2, hasSkeleton: false, contentToken: 1, initialOffset: 0)
-        window.makeKeyAndVisible()
+        let window = try show(row, in: host)
         defer { window.restorePreviousWindow() }
-        host.view.layoutIfNeeded()
-        row.layoutIfNeeded()
-        inner.layoutIfNeeded()
         let first = try #require(inner.cellForItem(at: IndexPath(item: 0, section: 0)) as? FeaturedMediaCell)
         let second = try #require(inner.cellForItem(at: IndexPath(item: 1, section: 0)))
         let focus = try #require(UIFocusSystem.focusSystem(for: row))
@@ -728,10 +689,7 @@ struct FeaturedShelfTests {
         #expect(first.accessibilityLabel == second.accessibilityLabel)
         #expect(first.accessibilityValue?.contains("Extended Edition") == true)
         #expect(second.accessibilityValue?.contains("Theatrical Cut") == true)
-        let originalArtwork = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).image {
-            UIColor.systemBlue.setFill()
-            $0.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
-        }
+        let originalArtwork = solidImage(.systemBlue, size: CGSize(width: 16, height: 16))
         art.image = originalArtwork
         let footer = try footerContent(in: art)
         let metadata = try #require(footer.subviews.compactMap { $0 as? UILabel }.first { $0.text == movieLabel })
@@ -765,8 +723,11 @@ struct FeaturedShelfTests {
         try await move(to: first)
         let sourceWindow = try #require(first.window)
         #expect(first.isPreviewArtworkLiftAnimating)
-        #expect(PreviewEntrySnapshot.capture(first, itemIndex: 0, in: sourceWindow, afterScreenUpdates: false) == nil)
-        #expect(PreviewEntrySnapshot.capture(first, itemIndex: 0, in: sourceWindow, afterScreenUpdates: true) == nil)
+        func capture(afterUpdates: Bool = false) -> PreviewEntrySnapshot? {
+            PreviewEntrySnapshot.capture(first, itemIndex: 0, in: sourceWindow, afterScreenUpdates: afterUpdates)
+        }
+        #expect(capture() == nil)
+        #expect(capture(afterUpdates: true) == nil)
         _ = frames()
         let metadataAtFocusUpdate = metadata.frame
         let indicatorAtFocusUpdate = indicator.frame
@@ -784,8 +745,7 @@ struct FeaturedShelfTests {
         #expect(art.image === originalArtwork)
         #expect(fade.gradientLayer.superlayer === overlay.layer)
         let visibleArtwork = art.convert(art.focusedFrameGuide.layoutFrame, to: sourceWindow)
-        let snapshot = try #require(PreviewEntrySnapshot.capture(first, itemIndex: 0, in: sourceWindow,
-                                                                 afterScreenUpdates: false))
+        let snapshot = try #require(capture())
         #expect(abs(snapshot.sourceFrame.minX - visibleArtwork.minX) < 1)
         #expect(abs(snapshot.sourceFrame.minY - visibleArtwork.minY) < 1)
         #expect(abs(snapshot.sourceFrame.width - visibleArtwork.width) < 1)
@@ -811,8 +771,7 @@ struct FeaturedShelfTests {
             let visibleLayer = try #require(art.layer.presentation())
             let windowLayer = try #require(sourceWindow.layer.presentation())
             let onscreen = visibleLayer.convert(art.focusedFrameGuide.layoutFrame, to: windowLayer)
-            let midGrowth = try #require(PreviewEntrySnapshot.capture(first, itemIndex: 0, in: sourceWindow,
-                                                                      afterScreenUpdates: false))
+            let midGrowth = try #require(capture())
             #expect(midGrowth.sourceFrame.width < snapshot.sourceFrame.width - 2)
             #expect(midGrowth.sourceFrame == onscreen)
             #expect(abs(midGrowth.snapshotView.bounds.width - onscreen.width) < 1)
@@ -852,9 +811,7 @@ struct FeaturedShelfTests {
         var refresh = PlexMetadata(ratingKey: "0", type: "movie", title: "North Point", duration: 7_200_000)
         refresh.editionTitle = "Extended Edition"
         refresh.viewOffset = 900_000
-        let refreshedItem = PlexMediaMapper.item(refresh, providerID: "plex:server", serverURL: "https://example.com",
-                                                 authToken: "token")
-        first.configure(item: refreshedItem)
+        first.configure(item: mediaItem(refresh))
         #expect(!art.transform.isIdentity)
         #expect(footer.transform == art.transform.inverted())
         #expect(metadata.frame == metadataAtFocusUpdate)
@@ -877,6 +834,12 @@ private nonisolated final class FeaturedArtworkProtocol: URLProtocol {
     private static let image = Data(base64Encoded:
         "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAFCAIAAADtz9qMAAAAEElEQVR4nGP4z8AARwxkcACbwRPtBhPQCgAAAABJRU5ErkJggg=="
     )!
+
+    static func makeSession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FeaturedArtworkProtocol.self]
+        return URLSession(configuration: configuration)
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

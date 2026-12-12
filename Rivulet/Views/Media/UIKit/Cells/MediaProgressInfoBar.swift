@@ -18,19 +18,12 @@ final class MediaProgressInfoBar: UIView {
     private let infoLabel = UILabel()
     private let stack = UIStackView()
 
-    private var progressFillWidthConstraint: NSLayoutConstraint!
-    private var compactTrackWidth: NSLayoutConstraint!
+    private let expandsProgressTrack: Bool
+    private lazy var progressFillWidthConstraint = progressFill.widthAnchor.constraint(equalToConstant: 0)
 
-    convenience init(expandsProgressTrack: Bool) {
-        self.init(frame: .zero)
-        compactTrackWidth.isActive = !expandsProgressTrack
-        if expandsProgressTrack {
-            infoLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        }
-    }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init(expandsProgressTrack: Bool = false) {
+        self.expandsProgressTrack = expandsProgressTrack
+        super.init(frame: .zero)
         isUserInteractionEnabled = false
         backgroundColor = .clear
 
@@ -68,8 +61,12 @@ final class MediaProgressInfoBar: UIView {
         stack.addArrangedSubview(infoLabel)
         addSubview(stack)
 
-        progressFillWidthConstraint = progressFill.widthAnchor.constraint(equalToConstant: 0)
-        compactTrackWidth = progressContainer.widthAnchor.constraint(equalToConstant: Self.barSize.width).withPriority(999)
+        if expandsProgressTrack {
+            infoLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        } else {
+            // TVCardView can lay out its content host at width 0 on the first pass.
+            progressContainer.widthAnchor.constraint(equalToConstant: Self.barSize.width).withPriority(999).isActive = true
+        }
 
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -77,9 +74,6 @@ final class MediaProgressInfoBar: UIView {
             stack.topAnchor.constraint(equalTo: topAnchor),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            // Width at 999: TVCardView lays its content host out at width 0
-            // on the first pass; a required width there spams constraint breaks.
-            compactTrackWidth,
             progressContainer.heightAnchor.constraint(equalToConstant: Self.barSize.height),
             progressBackground.topAnchor.constraint(equalTo: progressContainer.topAnchor),
             progressBackground.bottomAnchor.constraint(equalTo: progressContainer.bottomAnchor),
@@ -189,7 +183,7 @@ final class MediaProgressInfoBar: UIView {
     }
 
     private func setFillFraction(_ fraction: CGFloat) {
-        if compactTrackWidth.isActive {
+        if !expandsProgressTrack {
             progressFillWidthConstraint.constant = Self.barSize.width * fraction
             return
         }

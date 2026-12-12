@@ -4182,7 +4182,6 @@ final class PlexHomeViewController: UIViewController {
             contentToken: Self.shelfContentToken(section),
             initialOffset: shelfOffsets[sectionID] ?? 0,
             captionHeight: Self.shelfCaptionHeight(section),
-            featuredIndexOfItem: section.isFeatured ? { ref in section.items.firstIndex { $0.ref == ref } } : nil,
             contentTokenPrefix: { count in Self.shelfContentToken(section, count: count) },
             identities: (0..<shelfRealCount(section)).compactMap { Self.shelfIdentity(section, at: $0) }
         )
