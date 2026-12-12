@@ -6,9 +6,8 @@ import UIKit
 final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
     static let reuseID = "FeaturedMediaCell"
     private static let cornerRadius: CGFloat = 20
-    private static let squareArtworkHeadStart: Duration = .milliseconds(350)
-    private static let footerColor = UIColor(white: 0.10, alpha: 1)
-    private static let fadeAlphas: [CGFloat] = [0, 0.22, 0.70, 0.98, 1]
+    private static let footerColor = UIColor(white: FeaturedFade.neutralWhite, alpha: 1)
+    private static let fadeAlphas = FeaturedFade.stops.map { $0.opacity }
     private static let neutralFadeColors = fadeAlphas.map { footerColor.withAlphaComponent($0).cgColor }
     private static let titleSideInset: CGFloat = 40
     private static let logoMaxWidth: CGFloat = 312
@@ -30,7 +29,7 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
 
     private let artworkView = UIImageView()
     private let fade = GradientView(.axial, from: CGPoint(x: 0.5, y: 0), to: CGPoint(x: 0.5, y: 1),
-                                    alphas: fadeAlphas, locations: [0.55, 0.65, 0.75, 0.90, 1])
+                                    alphas: fadeAlphas, locations: FeaturedFade.stops.map { NSNumber(value: Double($0.location)) })
     private let footerContent = UIView()
     private let logoView = UIImageView()
     private let titleLabel = UILabel()
@@ -45,8 +44,6 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
     private var artworkTask: Task<Void, Never>?
     private var logoTask: Task<Void, Never>?
     private var nativeFocusTransition: UUID?
-    private typealias ArtworkRequest = (url: URL, quality: ImageQuality)
-    private typealias LoadedArtwork = (request: ArtworkRequest, image: UIImage)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -131,9 +128,7 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
         artworkTask?.cancel()
         logoTask?.cancel()
         titleLabel.text = item.title
-        let genres = (item.genres ?? []).filter { !$0.isEmpty }.prefix(2)
-        let metadata = ([item.kind.titleKindLabel] + genres)
-            .filter { !$0.isEmpty }.joined(separator: " · ")
+        let metadata = item.featuredMetadata
         metadataLabel.text = metadata
         accessibilityLabel = item.title
         progressInfoBar.configure(item: item)
@@ -248,18 +243,16 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
     var previewArtworkLoaded: Bool { artworkView.image != nil && artworkView.image !== Self.placeholder }
 
     private func loadArtwork(_ artwork: MediaArtwork, cache: ImageCacheManager) {
-        let candidates: [(URL?, ImageQuality)] = [
-            (artwork.square, .featuredSquare), (artwork.backdrop, .featuredBackdrop), (artwork.poster, .featured),
-        ]
-        var requests: [ArtworkRequest] = []
-        var cached: LoadedArtwork?
-        for (url, quality) in candidates {
-            guard let url, !requests.contains(where: { $0.url == url }) else { continue }
-            requests.append((url, quality))
+        var requests: [FeaturedArtwork] = []
+        var cached: (request: FeaturedArtwork, image: UIImage)?
+        for request in FeaturedArtwork.candidates(artwork) {
+            requests.append(request)
+            let url = request.url
+            let quality = request.quality
             if let image = cache.cachedImage(for: url, quality: quality)
                 ?? (url == displayedArtworkURL ? artworkView.image : nil)
                 ?? (quality == .featured ? cache.cachedImage(for: url) : nil) {
-                cached = ((url, quality), image)
+                cached = (request, image)
                 break
             }
         }
@@ -270,48 +263,16 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
         let tint = cached.flatMap { ArtworkTint.cached(for: $0.image) }
         if changed || tint != nil { setFooterColor(tint) }
         let pending = requests[...]
-        guard let first = pending.first else { return }
+        guard !pending.isEmpty else { return }
         artworkTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
             if tint == nil, let cached { await self?.updateFooterTint(for: cached.image) }
-            if cached == nil, first.quality == .featuredSquare, pending.count > 1 {
-                await withTaskGroup(of: LoadedArtwork?.self) { group in
-                    group.addTask { await Self.firstAvailableArtwork(in: pending.prefix(1), cache: cache) }
-                    group.addTask {
-                        try? await Task.sleep(for: Self.squareArtworkHeadStart)
-                        return nil
-                    }
-                    // Either a square miss or the deadline starts the same fallback, whichever comes first.
-                    var startedFallback = false
-                    for await result in group {
-                        guard !Task.isCancelled else { return }
-                        if let result {
-                            await self?.showArtwork(result.image, from: result.request.url)
-                            if result.request.quality == .featuredSquare {
-                                group.cancelAll()
-                                break
-                            }
-                        } else if !startedFallback {
-                            startedFallback = true
-                            group.addTask { await Self.firstAvailableArtwork(in: pending.dropFirst(), cache: cache) }
-                        }
-                    }
-                }
-            } else if let result = await Self.firstAvailableArtwork(in: pending, cache: cache) {
-                await self?.showArtwork(result.image, from: result.request.url)
+            await FeaturedArtwork.load(pending, showingCached: cached != nil, fetch: {
+                await cache.image(for: $0.url, quality: $0.quality)
+            }) { request, image in
+                await self?.showArtwork(image, from: request.url)
             }
         }
-    }
-
-    nonisolated private static func firstAvailableArtwork(in requests: ArraySlice<ArtworkRequest>,
-                                                          cache: ImageCacheManager) async -> LoadedArtwork? {
-        for request in requests {
-            guard !Task.isCancelled else { return nil }
-            if let image = await cache.image(for: request.url, quality: request.quality) {
-                return (request, image)
-            }
-        }
-        return nil
     }
 
     private func showArtwork(_ image: UIImage, from url: URL) async {
@@ -346,19 +307,10 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
         logoView.image = image
         logoView.isHidden = image == nil
         titleLabel.isHidden = image != nil
-        guard let size = image?.size, size.width > 0, size.height > 0 else {
-            logoWidth.constant = 0
-            logoHeight.constant = 0
-            return
-        }
-        let aspectRatio = size.width / size.height
-        let wideRatio: CGFloat = 2.5
-        let compactRatio: CGFloat = 2
-        let compactness = min(1, max(0, (wideRatio - aspectRatio) / (wideRatio - compactRatio)))
-        let maxHeight = Self.wideLogoMaxHeight + compactness * (Self.titleSlotHeight - Self.wideLogoMaxHeight)
-        let scale = min(Self.logoMaxWidth / size.width, maxHeight / size.height)
-        logoWidth.constant = size.width * scale
-        logoHeight.constant = size.height * scale
+        let size = FeaturedLogoLayout.size(for: image?.size ?? .zero, maxWidth: Self.logoMaxWidth,
+                                           wideHeight: Self.wideLogoMaxHeight, compactHeight: Self.titleSlotHeight)
+        logoWidth.constant = size.width
+        logoHeight.constant = size.height
     }
 
     private func setFooterColor(_ tint: UIColor?) {
@@ -369,8 +321,8 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
         var blue: CGFloat = 0
         let colors: [CGColor]
         if tint?.getRed(&red, green: &green, blue: &blue, alpha: nil) == true {
-            let color = UIColor(red: 0.04 + red * 0.42, green: 0.04 + green * 0.42,
-                                blue: 0.04 + blue * 0.42, alpha: 1)
+            let rgb = FeaturedFade.tint(SIMD3(Double(red), Double(green), Double(blue)))
+            let color = UIColor(red: rgb.x, green: rgb.y, blue: rgb.z, alpha: 1)
             colors = Self.fadeAlphas.map { color.withAlphaComponent($0).cgColor }
         } else {
             colors = Self.neutralFadeColors
@@ -379,5 +331,15 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
         CATransaction.setDisableActions(true)
         fade.gradientLayer.colors = colors
         CATransaction.commit()
+    }
+}
+
+private extension FeaturedArtwork {
+    nonisolated var quality: ImageQuality {
+        switch kind {
+        case .square: .featuredSquare
+        case .backdrop: .featuredBackdrop
+        case .poster: .featured
+        }
     }
 }

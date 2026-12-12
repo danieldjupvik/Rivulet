@@ -2,6 +2,7 @@
 // Copyright (C) 2025-2026 Bain Gurley
 
 import Foundation
+import SwiftUI
 import Synchronization
 import Testing
 import UIKit
@@ -11,7 +12,13 @@ import UIKit
 struct FeaturedShelfTests {
     private let movieLabel = String(localized: "Movie")
 
-    private func mediaItem(_ metadata: PlexMetadata) -> MediaItem {
+    func show(_ root: some View) throws -> TestKeyWindow {
+        let window = try TestKeyWindow(rootViewController: UIHostingController(rootView: root))
+        window.makeKeyAndVisible()
+        return window
+    }
+
+    func mediaItem(_ metadata: PlexMetadata) -> MediaItem {
         PlexMediaMapper.item(metadata, providerID: "plex:server", serverURL: "https://example.com", authToken: "token")
     }
 
@@ -58,6 +65,366 @@ struct FeaturedShelfTests {
         try #require(artwork.overlayContentView.subviews.first { view in
             view.subviews.contains { $0 is MediaProgressInfoBar }
         })
+    }
+
+    @Test(arguments: [(770, 2), (999, 2), (1000, 3), (1319, 3), (1320, 4), (1368, 4), (1498, 4)])
+    func macFeaturedShelfShowsTwentyPointsOfTheNextCard(width: CGFloat, columns: Int) {
+        let layout = FeaturedShelfLayout(desktopWidth: width, margin: 28)
+        #expect(layout.columns == columns)
+        #expect(layout.gap == 20)
+        let nextCard = 28 + CGFloat(columns) * (layout.tileWidth + layout.gap)
+        #expect(abs(width - nextCard - 20) < 0.001)
+    }
+
+    @Test
+    func macPagingStartsAtTheFirstNewCardAfterAnIncompletePage() {
+        let layout = FeaturedShelfLayout(desktopWidth: 1700, margin: 28)
+        var leading = 0
+        for expected in [5, 10, 15, 19] {
+            leading = layout.pageStart(leading + layout.columns, itemCount: 24)
+            #expect(leading == expected)
+        }
+        let pitch = layout.tileWidth + layout.gap
+        let end = 2 * 28 + 24 * pitch - layout.gap - 1700
+        #expect(layout.leadingIndex(at: end, itemCount: 24) == leading)
+        #expect(layout.leadingIndex(at: end, itemCount: 48) == leading)
+        #expect(layout.pageStart(leading + layout.columns, itemCount: 48) == 24)
+    }
+
+    @Test
+    func macChevronAvailabilityFollowsTheScrollBounds() {
+        let layout = FeaturedShelfLayout(desktopWidth: 1000, margin: 28)
+        let width = 24 * (layout.tileWidth + layout.gap) - layout.gap
+        let viewport: CGFloat = 1000 - 2 * 28
+        let end = width - viewport
+        func edges(_ offset: CGFloat) -> Edge.Set {
+            FeaturedShelfLayout.scrollEdges(in: ScrollGeometry(
+                contentOffset: CGPoint(x: offset - 28, y: 0),
+                contentSize: CGSize(width: width, height: 400),
+                contentInsets: EdgeInsets(top: 0, leading: 28, bottom: 0, trailing: 28),
+                containerSize: CGSize(width: viewport, height: 400)))
+        }
+
+        #expect(edges(0) == .leading)
+        #expect(layout.leadingIndex(at: 120, itemCount: 24) == 0)
+        #expect(edges(120).isEmpty)
+        #expect(layout.leadingIndex(at: end - 120, itemCount: 24) == 21)
+        #expect(edges(end - 120).isEmpty)
+        #expect(edges(end) == .trailing)
+        #expect(edges(end + 30) == .trailing)
+    }
+
+    @Test
+    func macPagingFollowsManualScrollingAndResizing() {
+        let layout = FeaturedShelfLayout(desktopWidth: 1700, margin: 28)
+        let offset = 7.1 * (layout.tileWidth + layout.gap)
+        let leading = layout.leadingIndex(at: offset, itemCount: 24)
+        #expect(leading == 7)
+        #expect(layout.pageStart(leading - layout.columns, itemCount: 24) == 2)
+        #expect(layout.pageStart(leading + layout.columns, itemCount: 24) == 12)
+        let wider = FeaturedShelfLayout(desktopWidth: 2000, margin: 28)
+        #expect(wider.pageStart(19, itemCount: 24) == 18)
+        #expect(wider.leadingIndex(at: offset, itemCount: 4) == 0)
+        #expect(wider.leadingIndex(at: -40, itemCount: 24) == 0)
+    }
+
+    @Test(arguments: [(440, 20, 1), (992, 28, 2), (1320, 20, 3)])
+    func adaptiveShelfShowsWholeCardsAndAPeek(width: CGFloat, margin: CGFloat, columns: Int) {
+        let layout = FeaturedShelfLayout(width: width, margin: margin)
+        #expect(layout.columns == columns)
+        let nextCard = margin + CGFloat(columns) * (layout.tileWidth + layout.gap)
+        #expect(nextCard < width)
+        #expect(nextCard + layout.tileWidth > width)
+        #expect(layout.tileWidth >= 390)
+    }
+
+    @Test(arguments: [(592, 344.5), (1200, 356.5), (1320, 396.5), (1600, 490)])
+    func featuredCardsMatchWindowedPortraitAndLandscapeWidths(width: CGFloat, expected: CGFloat) {
+        let layout = FeaturedShelfLayout(width: width, margin: 20)
+        #expect(abs(layout.tileWidth - expected) <= 0.5)
+        let nextCard = 20 + CGFloat(layout.columns) * (layout.tileWidth + layout.gap)
+        #expect(nextCard < width)
+        #expect(nextCard + layout.tileWidth > width)
+    }
+
+    @Test
+    func compactCardsFollowTheShelfWidthAndHeightClass() {
+        let narrow = FeaturedShelfLayout(width: 559, margin: 20)
+        let regular = FeaturedShelfLayout(width: 560, margin: 20)
+        let landscape = FeaturedShelfLayout(width: 560, margin: 20, compactHeight: true)
+        #expect(narrow.compact && landscape.compact)
+        #expect(!regular.compact)
+        #expect(narrow.tileWidth == 519 && landscape.tileWidth == 520)
+        #expect(regular.tileWidth < narrow.tileWidth)
+    }
+
+    @Test
+    func adaptiveShelfFitsNarrowWindowsAndMakesRoomForLargerText() {
+        #expect(FeaturedShelfLayout(width: 0, margin: 20).tileWidth == 0)
+        #expect(FeaturedShelfLayout(width: 320, margin: 20).tileWidth == 280)
+        #expect(FeaturedShelfLayout(width: 440, margin: 20).tileWidth == 400)
+        #expect(FeaturedShelfLayout(width: 700, margin: 20, compactHeight: true).tileWidth == 520)
+        #expect(FeaturedShelfLayout(width: 860, margin: 20, compactHeight: true).tileWidth == 374)
+        let regular = FeaturedShelfLayout(width: 1320, margin: 20)
+        let enlarged = FeaturedShelfLayout(width: 1320, margin: 20, minimum: 480)
+        #expect(enlarged.columns < regular.columns)
+        #expect(enlarged.tileWidth > regular.tileWidth)
+    }
+
+    @Test
+    func adaptiveLogosGiveStackedTitlesMoreSpaceWhileKeepingTheirAspect() {
+        func size(_ ratio: CGFloat) -> CGSize {
+            FeaturedLogoLayout.adaptiveSize(for: CGSize(width: ratio * 100, height: 100), fitting: CGSize(width: 176, height: 78))
+        }
+        let stacked = size(2)
+        let intermediate = size(2.25)
+        let wide = size(2.5)
+        #expect(stacked.height > intermediate.height && intermediate.height > wide.height)
+        #expect(stacked.width == stacked.height * 2)
+        #expect(stacked.width * stacked.height > wide.width * wide.height)
+        #expect(size(0.5) == CGSize(width: 39, height: 78))
+        #expect(size(8) == CGSize(width: 176, height: 22))
+    }
+
+    @Test(arguments: [false, true])
+    func featuredUsesThePosterEditionLayout(watched: Bool) throws {
+        var metadata = PlexMetadata(ratingKey: "1", type: "movie", title: "One")
+        metadata.viewCount = watched ? 1 : 0
+        metadata.editionTitle = "Extended Edition"
+
+        func render(_ style: MediaBadges.Style, font: Font) throws -> UIImage {
+            let badges = MediaBadges(item: mediaItem(metadata), style: style, checkmarkFont: font)
+                .dynamicTypeSize(.xxLarge)
+                .fixedSize()
+            return try #require(ImageRenderer(content: badges).uiImage)
+        }
+
+        let poster = try render(.poster, font: .subheadline)
+        let featured = try render(.featured, font: .title3)
+        #expect(featured.pngData() == poster.pngData())
+        if watched {
+            let check = try render(.watchOnly, font: .subheadline)
+            #expect(check.size.height < poster.size.height)
+            metadata.editionTitle = " "
+            let standalone = try render(.featured, font: .title3)
+            #expect(standalone.size.height > check.size.height)
+        }
+    }
+
+    @Test
+    func featuredFooterReusesTintOnlyForTheSameBitmap() async throws {
+        let original = try #require(solidImage(.red).cgImage)
+        let replacement = try #require(solidImage(.blue).cgImage)
+        let first = await FeaturedFooterTint.color(for: original)
+        #expect(FeaturedFooterTint.cached(for: original) == first)
+        #expect(FeaturedFooterTint.cached(for: replacement) == nil)
+        let second = await FeaturedFooterTint.color(for: replacement)
+        #expect(second != first)
+    }
+
+    @Test
+    func resizingKeepsThePreferredArtworkUntilAnEqualOrBetterImageIsReady() throws {
+        let square = FeaturedArtwork(kind: .square, url: URL(filePath: "/square"))
+        let backdrop = FeaturedArtwork(kind: .backdrop, url: URL(filePath: "/backdrop"))
+        let poster = FeaturedArtwork(kind: .poster, url: URL(filePath: "/poster"))
+        let requests = [square, backdrop, poster]
+        let bitmap = try #require(solidImage(.red).cgImage)
+        let resized = FeaturedMediaCard.ArtworkPlan(requests, displaying: .square) { $0 == backdrop.url ? bitmap : nil }
+        #expect(resized.hit == nil)
+        #expect(Array(resized.pending) == [square])
+        let uncached = FeaturedMediaCard.ArtworkPlan(requests, displaying: .backdrop) { _ in nil }
+        #expect(Array(uncached.pending) == [square, backdrop])
+        let same = FeaturedMediaCard.ArtworkPlan(requests, displaying: .backdrop) { $0 == backdrop.url ? bitmap : nil }
+        #expect(same.hit?.kind == .backdrop)
+        #expect(Array(same.pending) == [square])
+        let upgrade = FeaturedMediaCard.ArtworkPlan(requests, displaying: .backdrop) { $0 == square.url ? bitmap : nil }
+        #expect(upgrade.hit?.kind == .square)
+        #expect(upgrade.pending.isEmpty)
+        let cold = FeaturedMediaCard.ArtworkPlan(requests, displaying: nil) { $0 == poster.url ? bitmap : nil }
+        #expect(cold.hit?.kind == .poster)
+        #expect(Array(cold.pending) == [square, backdrop])
+    }
+
+    @Test(ExclusiveKeyWindowTrait())
+    func visibleCardReloadsArtworkAndTintAtTheSameURLAfterClearingCache() async throws {
+        var metadata = PlexMetadata(ratingKey: "7", type: "movie", title: "North Point")
+        metadata.thumb = "/library/metadata/7/thumb"
+        let item = mediaItem(metadata)
+        let poster = try #require(item.artwork.poster)
+        let original = try #require(solidImage(.red).cgImage)
+        let replacement = try #require(solidImage(.blue).cgImage)
+        let logos = FeaturedLogos()
+        var loads: [URL] = []
+        let card = FeaturedMediaCard(item: item, items: [item], logos: logos,
+                                     logoBounds: CGSize(width: 176, height: 78), width: 360,
+                                     cached: { _ in nil }, load: { url in
+            loads.append(url)
+            return loads.count == 1 ? original : replacement
+        })
+        .environmentObject(BrowseStore())
+        let window = try show(card)
+        defer { window.restorePreviousWindow() }
+        try await waitForPlayerCondition { FeaturedFooterTint.cached(for: original) != nil }
+        logos.invalidate()
+        try await waitForPlayerCondition { FeaturedFooterTint.cached(for: replacement) != nil }
+        #expect(loads == [poster, poster])
+    }
+
+    @Test
+    func firstFrameShowsTheTitleOnADarkFooterBeforeArtworkArrives() async throws {
+        let browse = BrowseStore()
+        func render(_ title: String) throws -> CGImage {
+            var metadata = PlexMetadata(ratingKey: "1", type: "movie", title: title)
+            metadata.Image = [PlexImage(type: "clearLogo", url: "/logo.png")]
+            let item = mediaItem(metadata)
+            let card = FeaturedMediaCard(item: item, items: [item], logos: FeaturedLogos(),
+                                         logoBounds: CGSize(width: 176, height: 78), width: 360,
+                                         cached: { _ in nil }, load: { _ in nil })
+                .environmentObject(browse)
+                .environment(\.colorScheme, .light)
+                .background(.white)
+            return try #require(ImageRenderer(content: card).cgImage)
+        }
+        func titlePixels(_ image: CGImage) throws -> [UInt8] {
+            let region = try #require(image.cropping(to: CGRect(x: 16, y: 266, width: 176, height: 118)))
+            var pixels = [UInt8](repeating: 0, count: region.width * region.height)
+            try pixels.withUnsafeMutableBytes { buffer in
+                let context = try #require(CGContext(data: buffer.baseAddress, width: region.width, height: region.height,
+                                                      bitsPerComponent: 8, bytesPerRow: region.width,
+                                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+                context.draw(region, in: CGRect(x: 0, y: 0, width: region.width, height: region.height))
+            }
+            return pixels
+        }
+        let first = try render("North Point")
+        let second = try render("Moonrise")
+        let changed = try zip(titlePixels(first), titlePixels(second)).count { abs(Int($0) - Int($1)) > 8 }
+        #expect(changed > 100)
+        let footer = try #require(first.cropping(to: CGRect(x: 40, y: first.height - 20, width: 200, height: 12)))
+        let color = try #require(await ArtworkColor.sample(footer))
+        #expect(color.max() < 0.4)
+    }
+
+    @Test
+    func clearingFeaturedLogosDropsCachedAndPendingImagesAtTheSameURL() async throws {
+        let url = URL(filePath: "/logo.png")
+        let pixels = CGSize(width: 352, height: 156)
+        let original = try #require(solidImage(.red).cgImage)
+        let updated = try #require(solidImage(.blue).cgImage)
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        var loads = 0
+        let logos = FeaturedLogos { _, _ in
+            loads += 1
+            if loads == 1 { return original }
+            if loads == 2 {
+                for await _ in gate.stream { break }
+                return original
+            }
+            return updated
+        }
+        #expect(await logos.prepare(url, pixels: pixels) === original)
+        let pending = Task { await logos.prepare(url, pixels: CGSize(width: 528, height: 234)) }
+        try await waitForPlayerCondition { loads == 2 }
+        logos.invalidate()
+        #expect(logos.image(for: url) == nil)
+        gate.continuation.finish()
+        #expect(await pending.value == nil)
+        #expect(await logos.prepare(url, pixels: pixels) === updated)
+        #expect(logos.image(for: url) === updated)
+        #expect(loads == 3)
+    }
+
+    @Test
+    func featuredLogoReusesThePlatformBitmapBeforeDownloading() async throws {
+        let url = try #require(URL(string: "https://example.com/logo.png"))
+        let pixels = CGSize(width: 352, height: 156)
+        let bitmap = try #require(solidImage(.red).cgImage)
+        var loads = 0
+        let logos = FeaturedLogos { _, _ in
+            loads += 1
+            return nil
+        }
+        let hit = await logos.prepare(url, pixels: pixels, platformCache: { $0 == url ? bitmap : nil })
+        #expect(hit === bitmap)
+        #expect(loads == 0)
+        let miss = await logos.prepare(url, pixels: pixels, platformCache: { _ in nil })
+        #expect(miss == nil)
+        #expect(loads == 1)
+    }
+
+    @Test(arguments: [1, 3])
+    func featuredLogoCancelsWhenTheLastCallerLeaves(callers: Int) async throws {
+        let url = try #require(URL(string: "https://example.com/logo.png"))
+        let pixels = CGSize(width: 352, height: 156)
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        var loads = 0
+        var cancelled = false
+        let logos = FeaturedLogos { _, _ in
+            loads += 1
+            for await _ in gate.stream { break }
+            cancelled = Task.isCancelled
+            return nil
+        }
+        let requests = (0..<callers).map { _ in
+            Task.immediate { await logos.prepare(url, pixels: pixels) }
+        }
+        try await waitForPlayerCondition { loads > 0 }
+        for request in requests { request.cancel() }
+        try await waitForPlayerCondition { cancelled }
+        for request in requests { #expect(await request.value == nil) }
+        #expect(loads == 1)
+    }
+
+    @Test
+    func visibleCardKeepsTheSharedLogoWhenPrefetchIsCancelled() async throws {
+        let url = try #require(URL(string: "https://example.com/logo.png"))
+        let pixels = CGSize(width: 352, height: 156)
+        let bitmap = try #require(solidImage(.red).cgImage)
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        var loads = 0
+        let logos = FeaturedLogos { _, _ in
+            loads += 1
+            for await _ in gate.stream { break }
+            return Task.isCancelled ? nil : bitmap
+        }
+        let prefetch = Task { await logos.prepare(url, pixels: pixels) }
+        try await waitForPlayerCondition { loads == 1 }
+        let visible = Task.immediate { await logos.prepare(url, pixels: pixels) }
+        prefetch.cancel()
+        gate.continuation.finish()
+        #expect(await visible.value === bitmap)
+        #expect(await prefetch.value == nil)
+        #expect(loads == 1)
+        #expect(logos.image(for: url) === bitmap)
+    }
+
+    @Test
+    func featuredLogoSurvivesCardRecreationOnlyForTheSameAsset() async throws {
+        let directory = try makeCacheDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("title.png")
+        let updated = directory.appendingPathComponent("updated.png")
+        let original = solidImage(.red.withAlphaComponent(0.5), size: CGSize(width: 4320, height: 864))
+        try #require(original.pngData()).write(to: url)
+        let logos = FeaturedLogos()
+        let pixels = CGSize(width: 352, height: 156)
+        let image = try #require(await logos.prepare(url, pixels: pixels))
+        #expect(image.width <= 352)
+        #expect(abs(image.width - 5 * image.height) <= 5)
+        #expect(image.bytesPerRow * image.height < 150_000)
+        #expect([CGImageAlphaInfo.premultipliedFirst, .premultipliedLast, .first, .last].contains(image.alphaInfo))
+        #expect(logos.image(for: url) === image)
+        #expect(logos.image(for: updated) == nil)
+        #expect(FeaturedLogos().image(for: url) == nil)
+
+        let larger = try #require(await logos.prepare(url, pixels: CGSize(width: 528, height: 234)))
+        #expect(larger.width > image.width)
+        try FileManager.default.removeItem(at: url)
+        let reused = await logos.prepare(url, pixels: pixels)
+        #expect(reused === larger)
     }
 
     @Test(arguments: ["movie.curated", "movie.curated.1.1"])

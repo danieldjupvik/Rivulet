@@ -12,6 +12,10 @@ Codex loads this file instead of the root AGENTS.md. Before working, also read t
 2. Identify the requested task and whether it targets the fork or upstream. Choose its branch and base accordingly; do not start unrelated work from the audit notes below.
 3. For syncs, PR updates, or cleanup, verify current remote branch tips, PR status, and merged history. Local tracking refs and dated notes may be stale. Check for maintainer commits before updating a contribution branch; never overwrite them.
 
+## Apple documentation
+
+For Apple platforms, frameworks, and SDKs, prefer Xcode MCP’s `DocumentationSearch` when available. Use web search alongside Xcode documentation for additional context or verification. If Xcode documentation is unavailable or incomplete, use Apple’s developer site or Context7.
+
 ## Review verification
 
 - Use the scheme's normal signing from the first simulator test run. For the `Rivulet` tvOS simulator scheme, leave `CODE_SIGNING_ALLOWED` at its default. Setting it to `NO` can cause Keychain access failures in app-hosted tests. Confirm any such failure with normal signing before reporting it as a regression.

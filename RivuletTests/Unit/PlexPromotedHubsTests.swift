@@ -55,6 +55,25 @@ final class PlexPromotedHubsTests: XCTestCase {
         XCTAssertEqual(rows["25"]?.first?.items.map(\.ref.itemID), ["12"])
     }
 
+    @MainActor
+    func test_curatedMoviesAreFeaturedOnlyOnHome() async throws {
+        let network = CountingNetwork()
+        let response = body.replacingOccurrences(of: "custom.collection.1.9144", with: "movie.curated.1.9144")
+            .replacingOccurrences(of: "Picks", with: "Julefilmer")
+        let hubs = try JSONDecoder().decode(PlexMediaContainerWrapper.self, from: Data(response.utf8)).MediaContainer.Hub ?? []
+        network.promoted = PlexNetworkManager.promotedHubsBySection(hubs, sectionIDs: ["1"])
+        let plex = PlexProvider(machineIdentifier: "t", displayName: "T", serverURL: "http://plex.test",
+                                authToken: "t", networkManager: network)
+        let library = MediaLibrary(id: "1", providerID: plex.id, title: "Movies", kind: .movies)
+        let rows = try await plex.promotedHubs(in: [library])
+        XCTAssertEqual(rows["1"]?.map(\.style), [.shelf, .featured])
+        XCTAssertEqual(rows["1"]?.last?.title, "Julefilmer")
+
+        let curated = try XCTUnwrap(network.promoted["1"]?.last)
+        let row = PlexMediaMapper.hub(curated, providerID: plex.id, serverURL: "http://plex.test", authToken: "t")
+        XCTAssertEqual(row.style, .shelf)
+    }
+
     func test_filesEachHubUnderItsItemsSection() throws {
         let hubs = try JSONDecoder().decode(PlexMediaContainerWrapper.self, from: Data(body.utf8)).MediaContainer.Hub ?? []
 

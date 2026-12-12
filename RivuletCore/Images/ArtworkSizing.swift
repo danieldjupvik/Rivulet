@@ -10,6 +10,11 @@ nonisolated enum ArtworkSizing {
     /// decoding the original, at a quarter of its bytes.
     static let quality = 95
 
+    /// Nearby tile sizes share a 120-pixel cache bucket. Round up to cover the full display size.
+    static func pixelLength(_ points: CGFloat, scale: CGFloat) -> Int {
+        max(1, Int((points * scale / 120).rounded(.up))) * 120
+    }
+
     /// `url` rewritten to return a copy fitted inside `maxPixel` square, never upscaled.
     /// Anything that is not a Plex, Jellyfin or Emby poster, still or backdrop comes back unchanged.
     static func fitted(_ url: URL, maxPixel: Int) -> URL {

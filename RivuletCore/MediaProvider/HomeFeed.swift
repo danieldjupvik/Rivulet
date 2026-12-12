@@ -76,7 +76,7 @@ nonisolated enum HomeFeed {
 
     /// Fetches one server's Home. Only the library list can fail the call; a failed
     /// Continue Watching or library row is recorded as missing (see `ServerRows`).
-    static func fetch(_ provider: any MediaProvider, role: Role) async throws -> ServerRows {
+    static func fetch(_ provider: any MediaProvider, role: Role, generation: Int = 0) async throws -> ServerRows {
         async let continuing = try? await provider.continueWatching(limit: continueWatchingLimit)
         let all = try await provider.libraries()
         let libraries = all.filter { videoKinds.contains($0.kind) }
@@ -96,7 +96,8 @@ nonisolated enum HomeFeed {
         let rows = hubs.mapValues { rows in
             rows.filter { !$0.items.isEmpty }.map {
                 MediaHub(id: "\(provider.id)|\($0.id)", providerID: $0.providerID, title: $0.title, style: $0.style,
-                         items: $0.items, pagingKey: $0.pagingKey, isPromoted: $0.isPromoted)
+                         items: $0.items, pagingKey: $0.pagingKey, isPromoted: $0.isPromoted,
+                         featuredRefresh: $0.style == .featured ? generation : 0)
             }
         }
         return ServerRows(libraries: libraries, photoLibraries: all.filter { $0.kind == .photos },
@@ -209,7 +210,7 @@ final class HomeFeedLoader {
             if servers.isEmpty, let message = failures.values.first { throw HomeFeedError(message: message) }
             return
         }
-        let fetch = Task { try await HomeFeed.fetch(selected, role: .selected) }
+        let fetch = Task { try await HomeFeed.fetch(selected, role: .selected, generation: current) }
         selectedTask = fetch
         do {
             let rows = try await withTaskCancellationHandler { try await fetch.value } onCancel: { fetch.cancel() }
