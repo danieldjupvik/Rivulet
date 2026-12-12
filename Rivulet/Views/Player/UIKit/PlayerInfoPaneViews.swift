@@ -150,7 +150,9 @@ final class PlayerInfoCardView: UIView {
             meta.addArrangedSubview(score)
         }
         for badge in content.badges {
-            meta.addArrangedSubview(PlayerInfoBadgeView(text: badge, filled: MediaSource.filledBadges.contains(badge)))
+            // Fork only. Keep this hook out of upstream PRs and contributions.
+            let logo = ForkDolbyBadge.makeView(for: badge, alpha: 1)
+            meta.addArrangedSubview(logo ?? PlayerInfoBadgeView(text: badge, filled: MediaSource.filledBadges.contains(badge)))
         }
 
         let action = PlayerPaneActionButton(title: String(localized: "From Beginning"), symbol: "play.fill")

@@ -1077,10 +1077,9 @@ final class MediaDetailChromeView: UIView {
                                   alpha: Self.qualityRowAlpha).forEach(qualityRow.addArrangedSubview)
         }
 
-        for badge in (detail?.primarySource ?? playTargetSource)?.detailBadges ?? [] {
-            qualityRow.addArrangedSubview(Self.makeBadge(badge, alpha: Self.qualityRowAlpha,
-                                                         filled: MediaSource.filledBadges.contains(badge)))
-        }
+        // Fork only. Keep this hook out of upstream PRs and contributions.
+        ForkDetailBadges.append((detail?.primarySource ?? playTargetSource)?.detailBadges ?? [],
+                                to: qualityRow, alpha: Self.qualityRowAlpha, fallback: Self.makeBadge)
         // With more than one server signed in, which copy this is matters.
         if let server = Self.serverName(for: item) {
             qualityRow.addArrangedSubview(Self.makeCaptionLabel(server, alpha: Self.qualityRowAlpha))
@@ -1118,7 +1117,9 @@ final class MediaDetailChromeView: UIView {
                 ratingStack = UIStackView(arrangedSubviews: [glyph, label])
                 ratingStack.spacing = 2
             } else {
-                ratingStack = UIStackView(arrangedSubviews: [makeCaptionLabel(rating.name, alpha: alpha), label])
+                // Fork only. Keep this hook out of upstream PRs and contributions.
+                let mark = ForkIMDbBadge.makeView(for: rating.source) ?? makeCaptionLabel(rating.name, alpha: alpha)
+                ratingStack = UIStackView(arrangedSubviews: [mark, label])
                 ratingStack.spacing = 6
             }
             ratingStack.axis = .horizontal
