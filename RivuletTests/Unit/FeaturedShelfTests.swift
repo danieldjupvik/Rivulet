@@ -259,7 +259,9 @@ struct FeaturedShelfTests {
         defer { cell.prepareForReuse() }
 
         cell.configure(item: item, imageCache: cache)
-        try await waitForPlayerCondition { cell.previewArtworkLoaded }
+        // A local 404 should bypass the square artwork's 350 ms head start.
+        let timeout: Duration = delayedSquare ? .seconds(2) : .milliseconds(300)
+        try await waitForPlayerCondition(timeout: timeout) { cell.previewArtworkLoaded }
         let artwork = try #require(cell.previewArtworkView as? UIImageView)
         let decoded = try #require(cache.cachedImage(for: fallback, quality: quality))
         #expect(artwork.image === decoded)
@@ -584,6 +586,15 @@ struct FeaturedShelfTests {
 
     @Test(ExclusiveKeyWindowTrait(), arguments: [1, 4], [false, true])
     func keepsFocusedMovieWhenFeaturedRowReorders(destination: Int, grows: Bool) async throws {
+        try await checkFeaturedReorder(destination: destination, grows: grows, reuse: false)
+    }
+
+    @Test(ExclusiveKeyWindowTrait(), arguments: [false, true])
+    func keepsFocusedMovieAfterRebindingIdenticalFeaturedContent(grows: Bool) async throws {
+        try await checkFeaturedReorder(destination: 1, grows: grows, reuse: true)
+    }
+
+    private func checkFeaturedReorder(destination: Int, grows: Bool, reuse: Bool) async throws {
         let host = UIViewController()
         let window = try TestKeyWindow(rootViewController: host)
         let row = ShelfRowCell(frame: CGRect(x: 0, y: 100, width: 1920, height: 808))
@@ -602,7 +613,12 @@ struct FeaturedShelfTests {
         }
         row.tileIdentity = { items[safe: $0]?.ref.itemID }
         row.liveIdentity = { items[safe: $0]?.ref.itemID }
+        if reuse {
+            row.configure(kind: .featured, realCount: items.count, hasSkeleton: false, contentToken: 1, initialOffset: 600)
+            row.prepareForReuse()
+        }
         row.configure(kind: .featured, realCount: items.count, hasSkeleton: false, contentToken: 1, initialOffset: 0)
+        #expect(inner.contentOffset.x == 0)
         window.makeKeyAndVisible()
         defer { window.restorePreviousWindow() }
         host.view.layoutIfNeeded()

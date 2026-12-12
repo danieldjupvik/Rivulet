@@ -282,10 +282,19 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
                     group.addTask { await Self.firstAvailableArtwork(in: pending.prefix(1), cache: cache) }
                     group.addTask {
                         try? await Task.sleep(for: Self.squareArtworkHeadStart)
-                        return await Self.firstAvailableArtwork(in: pending.dropFirst(), cache: cache)
+                        return nil
                     }
-                    for await case let result? in group {
+                    // Either a square miss or the deadline starts the same fallback, whichever comes first.
+                    var startedFallback = false
+                    for await result in group {
                         guard !Task.isCancelled else { return }
+                        guard let result else {
+                            if !startedFallback {
+                                startedFallback = true
+                                group.addTask { await Self.firstAvailableArtwork(in: pending.dropFirst(), cache: cache) }
+                            }
+                            continue
+                        }
                         await self?.showArtwork(result.image, from: result.request.url)
                         if result.request.quality == .featuredSquare {
                             group.cancelAll()

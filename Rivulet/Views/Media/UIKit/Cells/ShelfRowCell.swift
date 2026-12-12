@@ -382,7 +382,8 @@ final class ShelfRowCell: UICollectionViewCell {
             return
         }
 
-        if kindChanged || forceReload || contentToken != self.contentToken {
+        let firstFeaturedBind = kind == .featured && !hasBoundContent
+        if firstFeaturedBind || kindChanged || forceReload || contentToken != self.contentToken {
             // In-place content change on a row the user can see (a refresh
             // reordered Continue Watching, advanced a progress bar, …) gets a
             // cross-dissolve instead of a hard-cut reload. First binds and
