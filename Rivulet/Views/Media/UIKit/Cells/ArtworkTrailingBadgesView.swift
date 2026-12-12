@@ -69,10 +69,6 @@ final class ArtworkTrailingBadgesView: UIView {
         dot.transform = focused ? CGAffineTransform(scaleX: 1.8, y: 1.8) : .identity
     }
 
-    func setScale(_ scale: CGFloat) {
-        transform = scaleFromTopTrailing(scale, size: bounds.size)
-    }
-
     private func scaleFromTopTrailing(_ scale: CGFloat, size: CGSize) -> CGAffineTransform {
         let direction: CGFloat = effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1
         return CGAffineTransform(translationX: direction * size.width * (1 - scale) / 2,

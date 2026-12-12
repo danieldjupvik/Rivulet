@@ -8,6 +8,7 @@ import UIKit
 @MainActor
 struct PreviewEntrySnapshot {
     let itemIndex: Int
+    let sourceRowIndex: Int?
     let sourceFrame: CGRect
     let snapshotView: UIView
     /// The tile's own corner radius: where the flying card starts and lands.
@@ -16,26 +17,36 @@ struct PreviewEntrySnapshot {
     /// Snapshot of a tile's artwork (the whole cell when it declares none),
     /// framed in window space. `afterScreenUpdates` for a tile un-hidden just now.
     static func capture(
-        _ cell: UICollectionViewCell, itemIndex: Int, in window: UIWindow, afterScreenUpdates: Bool
+        _ cell: UICollectionViewCell, itemIndex: Int, in window: UIWindow, afterScreenUpdates: Bool,
+        sourceRowIndex: Int? = nil
     ) -> PreviewEntrySnapshot? {
         let tile = cell as? PreviewSourceTile
+        // The focus guide describes settled bounds. UIKit's overlay can extend past the image during the lift.
+        if let tile, !tile.previewArtworkLoaded || tile.isPreviewArtworkLiftAnimating { return nil }
         let art = tile?.previewArtworkView ?? cell
         let bounds = tile?.previewArtworkBounds ?? art.bounds
-        let frame = art.convert(bounds, to: window)
-        guard tile?.previewArtworkLoaded != false, frame.width > 1, frame.height > 1 else { return nil }
+        let presentation = afterScreenUpdates ? nil : tile?.previewArtworkPresentationLayer
+        func artworkRect(in view: UIView) -> CGRect {
+            if let presentation, let destination = view.layer.presentation() {
+                return presentation.convert(bounds, to: destination)
+            }
+            return art.convert(bounds, to: view)
+        }
+        let frame = artworkRect(in: window)
+        guard frame.width > 1, frame.height > 1 else { return nil }
 
         var source: UIView = cell
-        var crop = art.convert(bounds, to: cell)
+        var crop = artworkRect(in: cell)
         // Capture overhang from the shelf, including when the carousel covers it on return.
-        if bounds != art.bounds, !cell.bounds.contains(crop), let parent = cell.superview {
+        if bounds != art.bounds || presentation != nil, !cell.bounds.contains(crop), let parent = cell.superview {
             source = parent
-            crop = art.convert(bounds, to: parent)
+            crop = artworkRect(in: parent)
         }
         guard let snapshot = source.resizableSnapshotView(from: crop,
                                                           afterScreenUpdates: afterScreenUpdates,
                                                           withCapInsets: .zero) else { return nil }
         return PreviewEntrySnapshot(
-            itemIndex: itemIndex, sourceFrame: frame, snapshotView: snapshot,
+            itemIndex: itemIndex, sourceRowIndex: sourceRowIndex, sourceFrame: frame, snapshotView: snapshot,
             cornerRadius: tile?.previewCornerRadius ?? 16)
     }
 }
@@ -46,6 +57,9 @@ protocol PreviewSourceTile: UICollectionViewCell {
     var previewArtworkView: UIView { get }
     /// Capture rectangle in `previewArtworkView` coordinates.
     var previewArtworkBounds: CGRect { get }
+    /// The artwork view's displayed layer during an animation.
+    var previewArtworkPresentationLayer: CALayer? { get }
+    var isPreviewArtworkLiftAnimating: Bool { get }
     var previewCornerRadius: CGFloat { get }
     /// False while the tile still shows a placeholder.
     var previewArtworkLoaded: Bool { get }
@@ -53,6 +67,8 @@ protocol PreviewSourceTile: UICollectionViewCell {
 
 extension PreviewSourceTile {
     var previewArtworkBounds: CGRect { previewArtworkView.bounds }
+    var previewArtworkPresentationLayer: CALayer? { nil }
+    var isPreviewArtworkLiftAnimating: Bool { false }
 }
 
 /// Clips a tile snapshot during the row to carousel morph. A snapshot view stretches to

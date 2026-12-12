@@ -186,22 +186,28 @@ final class ShelfRowCell: UICollectionViewCell {
     private var headerLeadingConstraint: NSLayoutConstraint!
     private var headerHeightConstraint: NSLayoutConstraint!
 
-    /// True while the preview carousel covers this row: its tiles fly as the
-    /// cards, so the real ones stay hidden. `willDisplay` covers reused cells.
-    var tilesHiddenForPreview = false {
+    enum PreviewHiding {
+        case none
+        case all
+        case items(Set<Int>)
+    }
+
+    var previewHiding: PreviewHiding = .none {
         didSet {
             for cell in rowCollectionView.visibleCells {
                 applyPreviewHiding(to: cell, item: rowCollectionView.indexPath(for: cell)?.item)
             }
         }
     }
-    /// Set before `tilesHiddenForPreview`: only this tile hides (Skip Preview flies one tile).
-    var previewHiddenItem: Int?
 
     /// `contentView`, so the cell stays laid out and focusable.
     private func applyPreviewHiding(to cell: UICollectionViewCell, item: Int?) {
-        cell.contentView.isHidden = tilesHiddenForPreview && !(cell is PosterSkeletonCell)
-            && (previewHiddenItem == nil || item == previewHiddenItem)
+        let hidden = switch previewHiding {
+        case .none: false
+        case .all: true
+        case .items(let indices): item.map(indices.contains) ?? false
+        }
+        cell.contentView.isHidden = hidden && !(cell is PosterSkeletonCell)
     }
 
     /// Item index to route focus to on the next focus update (preview-dismiss
@@ -326,8 +332,7 @@ final class ShelfRowCell: UICollectionViewCell {
         // different row would restore focus to an unrelated tile index.
         lastFocusedItemIndex = nil
         hasBoundContent = false
-        previewHiddenItem = nil
-        tilesHiddenForPreview = false
+        previewHiding = .none
         // A deferred reload belongs to the row this cell WAS showing.
         deferredApply = nil
         batchUpdatesInFlight = 0
@@ -628,7 +633,8 @@ final class ShelfRowCell: UICollectionViewCell {
                       cell.convert(cell.bounds, to: window).intersects(visibleBounds)
                 else { return nil }
                 let snapshot = PreviewEntrySnapshot.capture(
-                    cell, itemIndex: targetIndex, in: window, afterScreenUpdates: needsScreenUpdate)
+                    cell, itemIndex: targetIndex, in: window, afterScreenUpdates: needsScreenUpdate,
+                    sourceRowIndex: indexPath.item)
                 if snapshot != nil { needsScreenUpdate = false }
                 return snapshot
             }

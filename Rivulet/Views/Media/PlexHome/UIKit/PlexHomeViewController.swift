@@ -6295,8 +6295,7 @@ final class PlexHomeViewController: UIViewController {
         if openMusicIfNeeded(section.items[indexPath.item]) { return }
         // The library grid is sparse (unloaded slots are placeholders), so the
         // carousel gets only what has loaded, with the tapped slot remapped to
-        // its index in that list. Every other section maps 1:1 and keeps its
-        // nil index map, which the shelf entry morph reads as "all tiles".
+        // its index in that list.
         let allIDs = sourceItemIDs(for: section)
         // A Titles grid can hold collection tiles (the library's Collections setting); paging onto one
         // in the carousel would offer to play it.
@@ -6304,6 +6303,14 @@ final class PlexHomeViewController: UIViewController {
             !section.items[$0].isGridPlaceholder && section.items[$0].kind != .collection
         }
         guard let selected = loaded.firstIndex(of: indexPath.item) else { return }
+        let sourceIndexMap: [Int: Int]?
+        if section.kind == .grid {
+            sourceIndexMap = [indexPath.item: selected]
+        } else if section.isFeatured, loaded.count != section.items.count {
+            sourceIndexMap = Dictionary(uniqueKeysWithValues: loaded.enumerated().map { ($0.element, $0.offset) })
+        } else {
+            sourceIndexMap = nil
+        }
 
         presentPreviewOverlay(
             items: loaded.map { section.items[$0] },
@@ -6311,7 +6318,7 @@ final class PlexHomeViewController: UIViewController {
             sourceRowID: section.id.raw,
             sourceItemID: allIDs[indexPath.item],
             sourceIndexPath: indexPath,
-            sourceIndexMap: section.kind == .grid ? [indexPath.item: selected] : nil,
+            sourceIndexMap: sourceIndexMap,
             sourceItemIDs: loaded.map { allIDs[$0] }
         )
     }
@@ -6595,43 +6602,59 @@ final class PlexHomeViewController: UIViewController {
             if items[selectedIndex].kind == .season { selectMediaItem(items[selectedIndex]); return }
         }
         let sourceTarget = PreviewSourceTarget(rowID: sourceRowID, itemID: sourceItemID)
-        let entrySnapshots = previewEntrySnapshots(
+        var entrySnapshots = previewEntrySnapshots(
             at: sourceIndexPath,
             itemIndexMap: sourceIndexMap
         ).filter { !skipPreview || $0.itemIndex == selectedIndex }
-        let featuredSourceFrame = sectionsSnapshot[safe: sourceIndexPath.section]?.isFeatured == true
-            ? entrySnapshots.first { $0.itemIndex == selectedIndex }?.sourceFrame : nil
+        let isFeatured = sectionsSnapshot[safe: sourceIndexPath.section]?.isFeatured == true
+        let sourceFrame: CGRect?
+        if isFeatured {
+            sourceFrame = entrySnapshots.first { $0.itemIndex == selectedIndex }?.sourceFrame
+            // A neighbouring snapshot cannot stand in for a tile still lifting.
+            if sourceFrame == nil { entrySnapshots.removeAll() }
+        } else {
+            sourceFrame = tileFrameInWindow(at: sourceIndexPath)
+        }
+        let hasEntrySnapshots = !entrySnapshots.isEmpty
+        let opensWithFade = skipPreview && !hasEntrySnapshots
         // No tile to fly from: the blur-faded detail.
-        if skipPreview, entrySnapshots.isEmpty {
+        if opensWithFade, !isFeatured {
             presentStandaloneExpandedDetail(items[selectedIndex])
             return
         }
 
         suppressPreviewPresentationFocusMemory()
         let carouselVC = PreviewCarouselViewController(
-            items: items,
-            selectedIndex: selectedIndex,
-            sourceFrame: featuredSourceFrame ?? tileFrameInWindow(at: sourceIndexPath) ?? .zero,
+            items: opensWithFade ? [items[selectedIndex]] : items,
+            selectedIndex: opensWithFade ? 0 : selectedIndex,
+            sourceFrame: sourceFrame ?? .zero,
             sourceTarget: sourceTarget,
             entrySnapshots: entrySnapshots,
-            sourceItemIDs: sourceItemIDs,
-            opensExpanded: skipPreview,
+            sourceItemIDs: opensWithFade ? nil : sourceItemIDs,
+            standaloneDetail: opensWithFade,
+            opensExpanded: skipPreview && !opensWithFade,
             onPrepareDismiss: { [weak self] sourceTarget in
                 self?.preparePreviewRestoreForPendingDismiss(sourceTarget)
             },
             onDismiss: { [weak self] sourceTarget in
-                self?.showPreviewTiles()
+                self?.previewHiding = nil
                 if let sourceTarget {
                     self?.pendingPreviewRestore = sourceTarget
                 }
                 self?.applyPendingPreviewRestoreIfNeeded()
             }
         )
-        carouselVC.onTeardown = { [weak self] in self?.showPreviewTiles() }
+        carouselVC.onTeardown = { [weak self] in
+            guard let self else { return }
+            self.previewHiding = nil
+            // External dismissal skips the callbacks that restore focus to a specific tile.
+            if self.pendingPreviewRestore == nil { self.finishPendingPreviewRestore() }
+        }
         // The row's tiles as they are now, for the exit after paging: shown
         // for the capture, hidden again under the still-opaque carousel.
-        carouselVC.freshEntrySnapshots = { [weak self] target in
-            guard let self, let path = target.flatMap(self.indexPath(for:)) else { return [] }
+        carouselVC.freshEntrySnapshots = { [weak self] target, selected in
+            guard isFeatured || hasEntrySnapshots,
+                  let self, let path = self.indexPath(for: target) else { return [] }
             // The row may have changed under the carousel: pair tiles to cards by ID.
             var indexMap = sourceIndexMap
             if let sourceItemIDs {
@@ -6642,50 +6665,49 @@ final class PlexHomeViewController: UIViewController {
                     indexMap?[row] = cardIndex[id]
                 }
             }
-            let (hiddenRow, hiddenItem) = (self.previewHiddenRowID, self.previewHiddenItem)
-            self.showPreviewTiles()
+            let previousHiding = self.previewHiding
+            self.previewHiding = nil
             let fresh = self.previewEntrySnapshots(
                 at: path, itemIndexMap: indexMap, afterScreenUpdates: true)
-            (self.previewHiddenRowID, self.previewHiddenItem) = (hiddenRow, hiddenItem)
-            self.applyPreviewTileHiding()
+                .filter { !skipPreview || $0.itemIndex == selected }
+            if isFeatured, fresh.contains(where: { $0.itemIndex == selected }) {
+                self.previewHiding = (target.rowID, .items(Set(fresh.compactMap(\.sourceRowIndex))))
+            } else {
+                self.previewHiding = previousHiding
+            }
             return fresh
         }
         var topVC: UIViewController = self
         while let presented = topVC.presentedViewController { topVC = presented }
-        // animated: false — the carousel's spring morph IS the
-        // transition. Modal transitions would compose on top.
-        topVC.present(carouselVC, animated: false) { [weak self, weak carouselVC] in
+        // Only the standalone detail uses a modal transition.
+        topVC.present(carouselVC, animated: opensWithFade) { [weak self, weak carouselVC] in
             self?.resetVisibleFocusAppearance(except: nil)
             // The flying cards are on screen now and stand in for the tiles.
-            guard let self, carouselVC?.presentingViewController != nil, !entrySnapshots.isEmpty else { return }
-            self.previewHiddenRowID = sourceRowID
-            self.previewHiddenItem = skipPreview ? sourceIndexPath.item : nil
-            self.applyPreviewTileHiding()
+            guard let self, carouselVC?.presentingViewController != nil, hasEntrySnapshots else { return }
+            if isFeatured {
+                self.previewHiding = (sourceRowID, .items(Set(entrySnapshots.compactMap(\.sourceRowIndex))))
+            } else {
+                self.previewHiding = (sourceRowID, skipPreview ? .items([sourceIndexPath.item]) : .all)
+            }
         }
     }
 
     // MARK: - Tiles hidden under the preview carousel
 
-    /// Row whose tiles are hidden while the carousel flies them (nil: none).
-    private var previewHiddenRowID: String?
-    /// The one tile hidden in that row when only it flies (Skip Preview); nil hides the row.
-    private var previewHiddenItem: Int?
+    private var previewHiding: (rowID: String, tiles: ShelfRowCell.PreviewHiding)? {
+        didSet { applyPreviewTileHiding() }
+    }
 
-    /// Apply `previewHiddenRowID` to the realized shelf rows.
+    private func previewHiding(for rowID: String?) -> ShelfRowCell.PreviewHiding {
+        guard let previewHiding, previewHiding.rowID == rowID else { return .none }
+        return previewHiding.tiles
+    }
+
     private func applyPreviewTileHiding() {
         for case let row as ShelfRowCell in collectionView.visibleCells {
             let section = collectionView.indexPath(for: row)?.section ?? -1
-            row.previewHiddenItem = previewHiddenItem
-            row.tilesHiddenForPreview = previewHiddenRowID != nil
-                && sectionsSnapshot.indices.contains(section)
-                && sectionsSnapshot[section].id.raw == previewHiddenRowID
+            row.previewHiding = previewHiding(for: sectionsSnapshot[safe: section]?.id.raw)
         }
-    }
-
-    private func showPreviewTiles() {
-        previewHiddenRowID = nil
-        previewHiddenItem = nil
-        applyPreviewTileHiding()
     }
 
     // MARK: - Focus restoration after preview dismiss
@@ -6700,10 +6722,7 @@ final class PlexHomeViewController: UIViewController {
     private func preparePreviewRestoreForPendingDismiss(_ target: PreviewSourceTarget?) {
         guard let target else { return }
         pendingPreviewRestore = target
-        if collectionView.remembersLastFocusedIndexPath {
-            shouldRestoreCollectionFocusMemoryAfterPreview = true
-            collectionView.remembersLastFocusedIndexPath = false
-        }
+        suppressPreviewPresentationFocusMemory()
         _ = preparePreviewRestoreLayout(for: target, routeFocus: false)
         // The restore scroll may have realized the row afresh.
         applyPreviewTileHiding()
@@ -7194,9 +7213,7 @@ extension PlexHomeViewController: UICollectionViewDelegate {
         // apply in between only reaches visible rows: bind it to the data as it is now.
         if let row = cell as? ShelfRowCell, isShelfKind(section.kind) { configureShelfRow(row, sectionID: section.id) }
         // A row coming back on screen follows the carousel's current state.
-        (cell as? ShelfRowCell)?.previewHiddenItem = previewHiddenItem
-        (cell as? ShelfRowCell)?.tilesHiddenForPreview =
-            previewHiddenRowID != nil && section.id.raw == previewHiddenRowID
+        (cell as? ShelfRowCell)?.previewHiding = previewHiding(for: section.id.raw)
         switch section.kind {
         case .hero, .recommendationsLoading, .recommendationsError, .sortHeader,
              .searchPrompt, .searchState, .yearInReview, .searchGrid, .searchPeople, .watchlistGrid:

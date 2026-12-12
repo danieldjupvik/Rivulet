@@ -11,6 +11,12 @@ import UIKit
 struct FeaturedShelfTests {
     private let movieLabel = String(localized: "Movie")
 
+    private func footerContent(in artwork: UIImageView) throws -> UIView {
+        try #require(artwork.overlayContentView.subviews.first { view in
+            view.subviews.contains { $0 is MediaProgressInfoBar }
+        })
+    }
+
     @Test(arguments: ["movie.curated", "movie.curated.1.1"])
     func usesFeaturedPresentationForCuratedPlexHubs(identifier: String) {
         #expect(PlexHub.isFeaturedHomeHub(identifier, isContinueWatching: false, provider: .plex))
@@ -114,7 +120,7 @@ struct FeaturedShelfTests {
         cell.configure(item: item)
 
         let artwork = try #require(cell.previewArtworkView as? UIImageView)
-        let labels = artwork.overlayContentView.subviews.compactMap { $0 as? UILabel }
+        let labels = try footerContent(in: artwork).subviews.compactMap { $0 as? UILabel }
         let title = try #require(labels.first { $0.text == item.title })
         let caption = try #require(labels.first { $0.text == "\(movieLabel) · Comedy · Adventure" })
         #expect(title.isHidden == false)
@@ -134,7 +140,7 @@ struct FeaturedShelfTests {
         cell.configure(item: item)
 
         let artwork = try #require(cell.previewArtworkView as? UIImageView)
-        let labels = artwork.overlayContentView.subviews.compactMap { $0 as? UILabel }
+        let labels = try footerContent(in: artwork).subviews.compactMap { $0 as? UILabel }
         let expected = String(localized: "Collection")
         #expect(labels.contains { $0.text == expected })
         #expect(cell.accessibilityValue == expected)
@@ -317,6 +323,45 @@ struct FeaturedShelfTests {
     }
 
     @Test
+    func fitsClearLogosToTheirAspectRatioAtTheBottomOfTheTitleSlot() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let cache = ImageCacheManager(cacheDirectory: directory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cell = FeaturedMediaCell(frame: CGRect(x: 0, y: 0, width: 600, height: 760))
+        let artwork = try #require(cell.previewArtworkView as? UIImageView)
+        let footerViews = try footerContent(in: artwork).subviews
+        let logo = try #require(footerViews.compactMap { $0 as? UIImageView }.first { !($0 is WatchedGlyphView) })
+        let caption = try #require(footerViews.compactMap { $0 as? UILabel }.first { $0.numberOfLines == 1 })
+
+        for (source, expected) in [
+            (CGSize(width: 600, height: 100), CGSize(width: 312, height: 52)),
+            (CGSize(width: 500, height: 200), CGSize(width: 210, height: 84)),
+            (CGSize(width: 450, height: 200), CGSize(width: 234, height: 104)),
+            (CGSize(width: 200, height: 200), CGSize(width: 124, height: 124))
+        ] {
+            var metadata = PlexMetadata(ratingKey: "7", type: "movie", title: "North Point")
+            metadata.Image = [PlexImage(type: "clearLogo", url: "/logo-\(Int(source.width)).png")]
+            let item = PlexMediaMapper.item(metadata, providerID: "plex:server", serverURL: "https://example.com",
+                                            authToken: "token")
+            let url = try #require(item.artwork.logo)
+            let key = ImageQuality.thumb.requestURL(for: url).absoluteString.sha256Hash()
+            let renderer = UIGraphicsImageRenderer(size: source, format: .layeredArtwork(scale: 1))
+            try renderer.pngData {
+                UIColor.white.setFill()
+                $0.fill(renderer.format.bounds)
+            }.write(to: directory.appendingPathComponent(key))
+            try #require(await cache.image(for: url) != nil)
+
+            cell.configure(item: item, imageCache: cache)
+            cell.layoutIfNeeded()
+            #expect(!logo.isHidden)
+            #expect(logo.bounds.size == expected)
+            #expect(caption.frame.minY - logo.frame.maxY == 12)
+        }
+    }
+
+    @Test
     func fitsPlaybackStateBelowAnUnchangingTitleAndMetadata() throws {
         var metadata = PlexMetadata(ratingKey: "7", type: "movie", title: "North Point",
                                     Genre: [PlexTag(tag: "Drama")], duration: 7_200_000)
@@ -329,13 +374,13 @@ struct FeaturedShelfTests {
         }
         configure()
         let artwork = try #require(cell.previewArtworkView as? UIImageView)
-        let overlay = artwork.overlayContentView
-        let labels = overlay.subviews.compactMap { $0 as? UILabel }
+        let footer = try footerContent(in: artwork)
+        let labels = footer.subviews.compactMap { $0 as? UILabel }
         let title = try #require(labels.first { $0.text == metadata.title })
         let caption = try #require(labels.first { $0.text == "\(movieLabel) · Drama" })
-        let logo = try #require(overlay.subviews.first { $0 is UIImageView && !($0 is WatchedGlyphView) })
-        let progress = try #require(overlay.subviews.compactMap { $0 as? MediaProgressInfoBar }.first)
-        let watched = try #require(overlay.subviews.compactMap { $0 as? WatchedGlyphView }.first)
+        let logo = try #require(footer.subviews.compactMap { $0 as? UIImageView }.first { !($0 is WatchedGlyphView) })
+        let progress = try #require(footer.subviews.compactMap { $0 as? MediaProgressInfoBar }.first)
+        let watched = try #require(footer.subviews.compactMap { $0 as? WatchedGlyphView }.first)
         let restingTitle = title.frame
         let restingLogoY = logo.frame.maxY
         let restingCaption = caption.frame
@@ -354,9 +399,9 @@ struct FeaturedShelfTests {
         #expect(caption.frame == restingCaption)
 
         #expect(progress.frame.minY > caption.frame.maxY)
-        #expect(overlay.bounds.maxY - progress.frame.maxY >= 20)
-        #expect(progress.frame.minX == caption.frame.minX)
-        #expect(progress.frame.maxX == caption.frame.maxX)
+        #expect(footer.bounds.maxY - progress.frame.maxY >= 20)
+        #expect(progress.frame.width >= caption.frame.width)
+        #expect(progress.frame.midX == caption.frame.midX)
         let stack = try #require(progress.subviews.compactMap { $0 as? UIStackView }.first)
         let track = try #require(stack.arrangedSubviews.dropFirst().first)
         #expect(track.bounds.width > progress.bounds.width / 2)
@@ -373,8 +418,9 @@ struct FeaturedShelfTests {
         #expect(!watched.isHidden)
         #expect(cell.accessibilityValue == "\(movieLabel) · Drama, \(String(localized: "Watched"))")
         #expect(watched.alpha == 1)
-        #expect(overlay.bounds.maxY - watched.frame.maxY >= 20)
-        #expect(watched.frame.maxX == caption.frame.maxX)
+        #expect(footer.bounds.maxY - watched.frame.maxY >= 20)
+        #expect(watched.alignmentRect(forFrame: watched.frame).midY == progress.frame.midY)
+        #expect(watched.frame.maxX == progress.frame.maxX)
         #expect(logo.frame.maxY == restingLogoY)
         #expect(caption.frame == restingCaption)
 
@@ -476,6 +522,66 @@ struct FeaturedShelfTests {
         #expect(inner.contentOffset.x == 0)
     }
 
+    @Test
+    func featuredPreviewWithoutSourceFrameLeavesMorphCardUnconfigured() throws {
+        let metadata = PlexMetadata(ratingKey: "7", type: "movie", title: "North Point")
+        let item = PlexMediaMapper.item(metadata, providerID: "plex:server", serverURL: "https://example.com",
+                                        authToken: "token")
+        let controller = PreviewCarouselViewController(
+            items: [item], selectedIndex: 0, sourceFrame: .zero,
+            sourceTarget: PreviewSourceTarget(rowID: "featured", itemID: "7"), onDismiss: { _ in })
+        controller.view.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        controller.view.layoutIfNeeded()
+        let standIn = try #require(controller.view.subviews.compactMap { $0 as? PreviewCardView }.first)
+        #expect(standIn.isHidden)
+        #expect(standIn.item == nil)
+    }
+
+    @Test(ExclusiveKeyWindowTrait())
+    func featuredPreviewSnapshotsPreserveBothShelfAndCarouselIndices() throws {
+        let host = UIViewController()
+        let window = try TestKeyWindow(rootViewController: host)
+        let row = ShelfRowCell(frame: CGRect(x: 0, y: 100, width: 1920, height: 808))
+        let inner = try #require(row.rowCollectionView)
+        row.cellProvider = { collection, path in
+            collection.dequeueReusableCell(withReuseIdentifier: FeaturedMediaCell.reuseID, for: path)
+        }
+        row.configure(kind: .featured, realCount: 3, hasSkeleton: false, contentToken: 1, initialOffset: 0)
+        host.view.addSubview(row)
+        window.makeKeyAndVisible()
+        defer { window.restorePreviousWindow() }
+        host.view.layoutIfNeeded()
+        inner.layoutIfNeeded()
+
+        let cells = try (0..<3).map { index in
+            try #require(inner.cellForItem(at: IndexPath(item: index, section: 0)) as? FeaturedMediaCell)
+        }
+        let artwork = try cells.map { try #require($0.previewArtworkView as? UIImageView) }
+        let loaded = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 20), format: .layeredArtwork(scale: 1))
+            .image { context in
+                UIColor.blue.setFill()
+                context.fill(context.format.bounds)
+            }
+        let placeholder = artwork[2].image
+        artwork[0].image = loaded
+        artwork[2].image = loaded
+        let indexMap = [1: 0, 2: 1]
+        let entry = row.visibleEntrySnapshots(itemIndexMap: indexMap, afterScreenUpdates: true)
+        #expect(entry.map(\.itemIndex) == [1])
+        #expect(entry.compactMap(\.sourceRowIndex) == [2])
+
+        artwork[1].image = loaded
+        artwork[2].image = placeholder
+        let exit = row.visibleEntrySnapshots(itemIndexMap: indexMap, afterScreenUpdates: true)
+        #expect(exit.map(\.itemIndex) == [0])
+        row.previewHiding = .items(Set(exit.compactMap(\.sourceRowIndex)))
+        #expect(cells.map(\.contentView.isHidden) == [false, true, false])
+        row.previewHiding = .all
+        #expect(cells.allSatisfy { $0.contentView.isHidden })
+        row.previewHiding = .none
+        #expect(cells.allSatisfy { !$0.contentView.isHidden })
+    }
+
     @Test(ExclusiveKeyWindowTrait(), arguments: [1, 4], [false, true])
     func keepsFocusedMovieWhenFeaturedRowReorders(destination: Int, grows: Bool) async throws {
         let host = UIViewController()
@@ -526,8 +632,42 @@ struct FeaturedShelfTests {
         #expect(selected == movie.ref)
     }
 
+    @Test(ExclusiveKeyWindowTrait(), arguments: [UIFocusHeading.left, .right, .up, .down])
+    func directionalFocusEntryKeepsFooterCounterScaleInSync(heading: UIFocusHeading) async throws {
+        let host = UIViewController()
+        let window = try TestKeyWindow(rootViewController: host)
+        let cell = FeaturedMediaCell(frame: CGRect(x: 80, y: 100, width: 600, height: 760))
+        host.view.addSubview(cell)
+        window.makeKeyAndVisible()
+        defer { window.restorePreviousWindow() }
+        cell.layoutIfNeeded()
+
+        let art = try #require(cell.previewArtworkView as? UIImageView)
+        let footer = try footerContent(in: art)
+        try await waitForPlayerCondition { art.layer.presentation()?.affineTransform() == .identity }
+
+        let inheritedDuration: TimeInterval = 0.12
+        UIView.animate(withDuration: inheritedDuration) {
+            cell.applyFocusEntry(heading: heading, inheritedDuration: inheritedDuration)
+        }
+        var transforms: (art: CGAffineTransform, footer: CGAffineTransform)?
+        try await waitForPlayerCondition {
+            guard let artLayer = art.layer.presentation(), let footerLayer = footer.layer.presentation() else {
+                return false
+            }
+            let currentArt = artLayer.affineTransform()
+            let progress = (currentArt.a - 1) / (art.transform.a - 1)
+            guard (0.40...0.75).contains(progress) else { return false }
+            transforms = (currentArt, footerLayer.affineTransform())
+            return true
+        }
+        let live = try #require(transforms)
+        #expect(abs(live.art.a * live.footer.a - 1) < 0.003)
+        #expect(abs(live.art.d * live.footer.d - 1) < 0.003)
+    }
+
     @Test(ExclusiveKeyWindowTrait(), arguments: [false, true])
-    func settlesFeaturedPlaybackWithNoSecondLayoutChange(isWatched: Bool) async throws {
+    func featuredFooterStaysOnArtworkDuringFocus(isWatched: Bool) async throws {
         final class Host: UIViewController {
             var target: UIView?
 
@@ -577,8 +717,9 @@ struct FeaturedShelfTests {
             $0.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
         }
         art.image = originalArtwork
-        let metadata = try #require(overlay.subviews.compactMap { $0 as? UILabel }.first { $0.text == movieLabel })
-        let indicator = try #require(overlay.subviews.first {
+        let footer = try footerContent(in: art)
+        let metadata = try #require(footer.subviews.compactMap { $0 as? UILabel }.first { $0.text == movieLabel })
+        let indicator = try #require(footer.subviews.first {
             isWatched ? $0 is WatchedGlyphView : $0 is MediaProgressInfoBar
         })
         #expect(!indicator.isHidden)
@@ -606,10 +747,16 @@ struct FeaturedShelfTests {
         #expect(!badges.showsBadges)
         #expect(first.previewArtworkBounds == art.bounds)
         try await move(to: first)
+        let sourceWindow = try #require(first.window)
+        #expect(first.isPreviewArtworkLiftAnimating)
+        #expect(PreviewEntrySnapshot.capture(first, itemIndex: 0, in: sourceWindow, afterScreenUpdates: false) == nil)
+        #expect(PreviewEntrySnapshot.capture(first, itemIndex: 0, in: sourceWindow, afterScreenUpdates: true) == nil)
         _ = frames()
         let metadataAtFocusUpdate = metadata.frame
         let indicatorAtFocusUpdate = indicator.frame
-        try await Task.sleep(for: .milliseconds(650))
+        try await waitForPlayerCondition {
+            !first.isPreviewArtworkLiftAnimating && first.previewArtworkPresentationLayer == nil
+        }
         let focused = frames()
         let badgeFrame = badges.convert(badges.bounds, to: first)
         #expect(badges.editionText == "Extended")
@@ -617,25 +764,58 @@ struct FeaturedShelfTests {
         #expect(!badges.showsDot)
         #expect(focused.image.maxX - badgeFrame.maxX >= 32)
         #expect(badgeFrame.minY - focused.image.minY >= 20)
-        #expect(abs(badges.transform.a * art.transform.a - 1) < 0.001)
+        #expect(badges.transform.isIdentity)
         #expect(art.image === originalArtwork)
         #expect(fade.gradientLayer.superlayer === overlay.layer)
-        let sourceWindow = try #require(first.window)
+        let visibleArtwork = art.convert(art.focusedFrameGuide.layoutFrame, to: sourceWindow)
         let snapshot = try #require(PreviewEntrySnapshot.capture(first, itemIndex: 0, in: sourceWindow,
                                                                  afterScreenUpdates: false))
-        #expect(snapshot.sourceFrame == art.convert(art.focusedFrameGuide.layoutFrame, to: sourceWindow))
+        #expect(abs(snapshot.sourceFrame.minX - visibleArtwork.minX) < 1)
+        #expect(abs(snapshot.sourceFrame.minY - visibleArtwork.minY) < 1)
+        #expect(abs(snapshot.sourceFrame.width - visibleArtwork.width) < 1)
+        #expect(abs(snapshot.sourceFrame.height - visibleArtwork.height) < 1)
         #expect(snapshot.sourceFrame.width > art.convert(art.bounds, to: sourceWindow).width)
         #expect(abs(snapshot.snapshotView.bounds.width - snapshot.sourceFrame.width) < 1)
         #expect(abs(snapshot.snapshotView.bounds.height - snapshot.sourceFrame.height) < 1)
+
+        do {
+            let growth = CABasicAnimation(keyPath: "transform")
+            growth.fromValue = NSValue(caTransform3D: CATransform3DIdentity)
+            growth.toValue = NSValue(caTransform3D: art.layer.transform)
+            growth.duration = 1
+            growth.speed = 0
+            growth.timeOffset = 0.5
+            art.layer.add(growth, forKey: "testPreviewGrowth")
+            defer { art.layer.removeAnimation(forKey: "testPreviewGrowth") }
+            try await waitForPlayerCondition {
+                guard let presentation = art.layer.presentation() else { return false }
+                return presentation.affineTransform().a < art.transform.a - 0.005
+            }
+
+            let visibleLayer = try #require(art.layer.presentation())
+            let windowLayer = try #require(sourceWindow.layer.presentation())
+            let onscreen = visibleLayer.convert(art.focusedFrameGuide.layoutFrame, to: windowLayer)
+            let midGrowth = try #require(PreviewEntrySnapshot.capture(first, itemIndex: 0, in: sourceWindow,
+                                                                      afterScreenUpdates: false))
+            #expect(midGrowth.sourceFrame.width < snapshot.sourceFrame.width - 2)
+            #expect(midGrowth.sourceFrame == onscreen)
+            #expect(abs(midGrowth.snapshotView.bounds.width - onscreen.width) < 1)
+            #expect(abs(midGrowth.snapshotView.bounds.height - onscreen.height) < 1)
+        }
+
         #expect(metadata.frame == metadataAtFocusUpdate)
         #expect(indicator.frame == indicatorAtFocusUpdate)
         #expect(focused.image.width > resting.image.width)
         #expect(focused.metadata.height > resting.metadata.height)
-        #expect(metadata.transform.a < 1)
-        #expect(abs(metadata.transform.a * art.transform.a - 1) < 0.001)
+        #expect(footer.transform == art.transform.inverted())
+        #expect(metadata.transform.isIdentity)
+        #expect(indicator.transform.isIdentity)
+        #expect(metadata.frame == restingMetadataFrame)
+        #expect(indicator.frame == restingIndicatorFrame)
+        #expect(fade.frame == overlay.bounds)
         #expect(focused.metadata.minX - focused.image.minX >= 32)
-        #expect(focused.image.maxX - focused.indicator.maxX >= 32)
-        #expect(focused.image.maxY - focused.indicator.maxY >= 24)
+        #expect(focused.image.maxX - focused.indicator.maxX >= 36)
+        #expect(focused.image.maxY - focused.indicator.maxY >= 20)
 
         row.resetVisibleFocusAppearance(except: 0)
         #expect(badges.showsBadges)
@@ -644,6 +824,7 @@ struct FeaturedShelfTests {
         // Simulate preview cleanup before the original tile gets an unfocus callback.
         row.resetVisibleFocusAppearance(except: 1)
         #expect(art.transform.isIdentity)
+        #expect(footer.transform.isIdentity)
         #expect(metadata.frame == restingMetadataFrame)
         #expect(indicator.frame == restingIndicatorFrame)
         #expect(badges.frame == restingBadgeFrame)
@@ -659,6 +840,7 @@ struct FeaturedShelfTests {
                                                  authToken: "token")
         first.configure(item: refreshedItem)
         #expect(!art.transform.isIdentity)
+        #expect(footer.transform == art.transform.inverted())
         #expect(metadata.frame == metadataAtFocusUpdate)
         #expect(badges.showsBadges)
         art.image = originalArtwork

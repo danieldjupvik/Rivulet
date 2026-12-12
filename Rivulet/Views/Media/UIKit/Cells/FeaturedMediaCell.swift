@@ -7,32 +7,23 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
     static let reuseID = "FeaturedMediaCell"
     private static let cornerRadius: CGFloat = 20
     private static let squareArtworkHeadStart: Duration = .milliseconds(350)
-    private static let playbackSlotHeight: CGFloat = 24
     private static let footerColor = UIColor(white: 0.10, alpha: 1)
     private static let fadeAlphas: [CGFloat] = [0, 0.22, 0.70, 0.98, 1]
     private static let neutralFadeColors = fadeAlphas.map { footerColor.withAlphaComponent($0).cgColor }
-    private typealias OverlayInsets = (side: CGFloat, metadata: CGFloat, playback: CGFloat, badgeTop: CGFloat)
-    private static let restingInsets: OverlayInsets = (36, 52, 21, 24)
-    private static let focusScale: CGAffineTransform = {
+    private static let titleSideInset: CGFloat = 40
+    private static let logoMaxWidth: CGFloat = 312
+    private static let wideLogoMaxHeight: CGFloat = 84
+    private static let titleSlotHeight: CGFloat = 124
+    private static let indicatorSideInset: CGFloat = 36
+    private static let playbackCenterInset: CGFloat = 33
+    private static let focusedArtworkTransform: CGAffineTransform = {
         let nativeSize = MediaRowMetrics.featured.hostSize
         let focusedSize = MediaRowMetrics.featuredFocusedArtworkSize
         return CGAffineTransform(scaleX: focusedSize.width / nativeSize.width, y: focusedSize.height / nativeSize.height)
     }()
-    private static let focusedInsets: OverlayInsets = {
-        let art = MediaRowMetrics.featured.art
-        let visible = MediaRowMetrics.featuredFocusedArtworkSize
-        // The Apple TV capture shows about 1.10× native overlay growth before our trim.
-        let scaleX = 1.10 * focusScale.a
-        let scaleY = 1.10 * focusScale.d
-        let clippedX = (art.width * scaleX - visible.width) / 2
-        let clippedY = (art.height * scaleY - visible.height) / 2
-        return ((restingInsets.side + clippedX) / scaleX,
-                (restingInsets.metadata + clippedY) / scaleY,
-                (restingInsets.playback + clippedY) / scaleY,
-                (restingInsets.badgeTop + clippedY) / scaleY)
-    }()
+    private static let focusedFooterTransform = focusedArtworkTransform.inverted()
     private static let placeholder = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1),
-                                                               format: .layeredArtwork(scale: 1)).image {
+                                                              format: .layeredArtwork(scale: 1)).image {
         UIColor(white: 0.16, alpha: 1).setFill()
         $0.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
     }
@@ -40,23 +31,21 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
     private let artworkView = UIImageView()
     private let fade = GradientView(.axial, from: CGPoint(x: 0.5, y: 0), to: CGPoint(x: 0.5, y: 1),
                                     alphas: fadeAlphas, locations: [0.55, 0.65, 0.75, 0.90, 1])
+    private let footerContent = UIView()
     private let logoView = UIImageView()
     private let titleLabel = UILabel()
     private let metadataLabel = UILabel()
     private let progressInfoBar = MediaProgressInfoBar(expandsProgressTrack: true)
     private let watchedGlyph = WatchedGlyphView()
     private let trailingBadges = ArtworkTrailingBadgesView()
-    private var logoWidth: NSLayoutConstraint!
-    private var footerLeading: NSLayoutConstraint!
-    private var footerTrailing: NSLayoutConstraint!
-    private var metadataBottom: NSLayoutConstraint!
-    private var playbackCenter: NSLayoutConstraint!
-    private var badgeTop: NSLayoutConstraint!
+    private lazy var logoWidth = logoView.widthAnchor.constraint(equalToConstant: 0)
+    private lazy var logoHeight = logoView.heightAnchor.constraint(equalToConstant: 0)
     private var artworkTint: UIColor?
     private(set) var representedItem: MediaItemRef?
     private var displayedArtworkURL: URL?
     private var artworkTask: Task<Void, Never>?
     private var logoTask: Task<Void, Never>?
+    private var nativeFocusTransition: UUID?
     private typealias ArtworkRequest = (url: URL, quality: ImageQuality)
     private typealias LoadedArtwork = (request: ArtworkRequest, image: UIImage)
 
@@ -67,6 +56,7 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
         isAccessibilityElement = true
         accessibilityTraits = .button
 
+        artworkView.image = Self.placeholder
         artworkView.contentMode = .scaleAspectFill
         artworkView.adjustsImageWhenAncestorFocused = true
         artworkView.translatesAutoresizingMaskIntoConstraints = false
@@ -91,19 +81,16 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
         progressInfoBar.isHidden = true
         watchedGlyph.isHidden = true
         trailingBadges.accessibilityElementsHidden = true
-        for view in [fade, titleLabel, logoView, metadataLabel, progressInfoBar, watchedGlyph, trailingBadges] {
+        for view in [fade, footerContent, trailingBadges] {
             view.translatesAutoresizingMaskIntoConstraints = false
             overlay.addSubview(view)
         }
+        for view in [titleLabel, logoView, metadataLabel, progressInfoBar, watchedGlyph] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            footerContent.addSubview(view)
+        }
 
         let art = MediaRowMetrics.featured.art
-        logoWidth = logoView.widthAnchor.constraint(equalToConstant: 0)
-        footerLeading = metadataLabel.leadingAnchor.constraint(equalTo: overlay.leadingAnchor)
-        footerTrailing = metadataLabel.trailingAnchor.constraint(equalTo: overlay.trailingAnchor)
-        metadataBottom = metadataLabel.bottomAnchor.constraint(equalTo: overlay.bottomAnchor)
-        playbackCenter = progressInfoBar.centerYAnchor.constraint(equalTo: overlay.bottomAnchor)
-        badgeTop = trailingBadges.topAnchor.constraint(equalTo: overlay.topAnchor)
-        setOverlayInsets(focused: false)
         NSLayoutConstraint.activate([
             artworkView.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
             artworkView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
@@ -113,23 +100,28 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
             fade.leadingAnchor.constraint(equalTo: overlay.leadingAnchor),
             fade.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
             fade.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
-            footerLeading, footerTrailing, metadataBottom,
+            footerContent.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+            footerContent.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
+            footerContent.widthAnchor.constraint(equalTo: overlay.widthAnchor),
+            footerContent.heightAnchor.constraint(equalTo: overlay.heightAnchor),
+            metadataLabel.leadingAnchor.constraint(equalTo: footerContent.leadingAnchor, constant: Self.titleSideInset),
+            metadataLabel.trailingAnchor.constraint(equalTo: footerContent.trailingAnchor, constant: -Self.titleSideInset),
+            metadataLabel.bottomAnchor.constraint(equalTo: footerContent.bottomAnchor, constant: -52),
             titleLabel.leadingAnchor.constraint(equalTo: metadataLabel.leadingAnchor),
             titleLabel.trailingAnchor.constraint(equalTo: metadataLabel.trailingAnchor),
             titleLabel.bottomAnchor.constraint(equalTo: metadataLabel.topAnchor, constant: -12),
-            titleLabel.heightAnchor.constraint(lessThanOrEqualToConstant: 124),
+            titleLabel.heightAnchor.constraint(lessThanOrEqualToConstant: Self.titleSlotHeight),
             logoView.leadingAnchor.constraint(equalTo: metadataLabel.leadingAnchor),
             logoView.bottomAnchor.constraint(equalTo: titleLabel.bottomAnchor),
-            logoView.heightAnchor.constraint(equalToConstant: 112),
-            logoWidth,
-            playbackCenter,
-            progressInfoBar.leadingAnchor.constraint(equalTo: metadataLabel.leadingAnchor),
-            progressInfoBar.trailingAnchor.constraint(equalTo: metadataLabel.trailingAnchor),
-            watchedGlyph.trailingAnchor.constraint(equalTo: metadataLabel.trailingAnchor),
+            logoWidth, logoHeight,
+            progressInfoBar.leadingAnchor.constraint(equalTo: footerContent.leadingAnchor, constant: Self.indicatorSideInset),
+            progressInfoBar.trailingAnchor.constraint(equalTo: footerContent.trailingAnchor, constant: -Self.indicatorSideInset),
+            progressInfoBar.centerYAnchor.constraint(equalTo: footerContent.bottomAnchor, constant: -Self.playbackCenterInset),
+            watchedGlyph.trailingAnchor.constraint(equalTo: progressInfoBar.trailingAnchor),
             watchedGlyph.centerYAnchor.constraint(equalTo: progressInfoBar.centerYAnchor),
-            badgeTop,
-            trailingBadges.trailingAnchor.constraint(equalTo: metadataLabel.trailingAnchor),
-            trailingBadges.leadingAnchor.constraint(greaterThanOrEqualTo: metadataLabel.leadingAnchor),
+            trailingBadges.topAnchor.constraint(equalTo: overlay.topAnchor, constant: 24),
+            trailingBadges.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -Self.indicatorSideInset),
+            trailingBadges.leadingAnchor.constraint(greaterThanOrEqualTo: overlay.leadingAnchor, constant: Self.indicatorSideInset),
         ])
     }
 
@@ -176,79 +168,87 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
         artworkTask?.cancel()
         logoTask?.cancel()
         representedItem = nil
-        artworkView.image = nil
+        nativeFocusTransition = nil
+        artworkView.image = Self.placeholder
         displayedArtworkURL = nil
-        artworkView.transform = .identity
-        setOverlayInsets(focused: false)
-        setTypographyFocus(false)
         setLogo(nil)
         setFooterColor(nil)
         progressInfoBar.reset()
         progressInfoBar.isHidden = true
         watchedGlyph.isHidden = true
         trailingBadges.setEdition(nil)
-        trailingBadges.setFocused(false)
         accessibilityLabel = nil
         accessibilityValue = nil
+        restoreRestingFocusAppearance()
     }
 
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
-        if context.nextFocusedView === self {
-            coordinator.addCoordinatedFocusingAnimations({ _ in
-                self.applyFocus(true)
-            }, completion: nil)
-        } else if context.previouslyFocusedView === self {
+        let focused = context.nextFocusedItem === self
+        guard focused || context.previouslyFocusedItem === self else { return }
+        let transition = UUID()
+        nativeFocusTransition = transition
+        let finish: () -> Void = { [weak self] in
+            guard let self, self.nativeFocusTransition == transition else { return }
+            self.nativeFocusTransition = nil
+        }
+        if focused {
+            let heading = context.focusHeading
+            coordinator.addCoordinatedFocusingAnimations({ animation in
+                self.applyFocusEntry(heading: heading,
+                                     inheritedDuration: UIAccessibility.isReduceMotionEnabled ? 0 : animation.duration)
+            }, completion: finish)
+        } else {
             coordinator.addCoordinatedUnfocusingAnimations({ _ in
                 self.applyFocus(false)
-            }, completion: nil)
+            }, completion: finish)
         }
+    }
+
+    func applyFocusEntry(heading: UIFocusHeading, inheritedDuration: TimeInterval) {
+        // Calibrated from the projected card's 10–90% growth with UIKit's focus lift active.
+        let multiplier: Double = switch heading {
+        case .left, .right: 3.8
+        case .up, .down: 2.7
+        default: 0
+        }
+        applyFocus(true, transformDuration: inheritedDuration * multiplier)
     }
 
     func restoreRestingFocusAppearance() {
         UIView.performWithoutAnimation { applyFocus(false) }
     }
 
-    private func applyFocus(_ focused: Bool) {
-        artworkView.transform = focused ? Self.focusScale : .identity
+    private func applyFocus(_ focused: Bool, transformDuration: TimeInterval = 0) {
+        let applyTransforms = {
+            self.artworkView.transform = focused ? Self.focusedArtworkTransform : .identity
+            // Cancel the extra artwork scale on the footer while keeping UIKit's native overlay lift.
+            self.footerContent.transform = focused ? Self.focusedFooterTransform : .identity
+        }
+        if transformDuration > 0 {
+            UIView.animate(withDuration: transformDuration, delay: 0,
+                           options: [.overrideInheritedDuration, .beginFromCurrentState],
+                           animations: applyTransforms)
+        } else {
+            applyTransforms()
+        }
         progressInfoBar.setFocused(focused)
-        setOverlayInsets(focused: focused)
         layoutIfNeeded()
-        setTypographyFocus(focused)
         trailingBadges.setFocused(focused)
     }
 
-    private func setTypographyFocus(_ focused: Bool) {
-        // Keep the native overlay growth while undoing the additional artwork trim for the text.
-        let scale = focused ? 1 / Self.focusScale.d : 1
-        trailingBadges.setScale(scale)
-        for view in [logoView, titleLabel, metadataLabel] {
-            let leadingOffset = (scale - 1) * view.bounds.width / 2
-            let bottomOffset = (1 - scale) * view.bounds.height / 2
-            let translation = view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -leadingOffset : leadingOffset
-            view.transform = CGAffineTransform(translationX: translation, y: bottomOffset)
-                .scaledBy(x: scale, y: scale)
-        }
-    }
-
-    private func setOverlayInsets(focused: Bool) {
-        let insets = focused ? Self.focusedInsets : Self.restingInsets
-        footerLeading.constant = insets.side
-        footerTrailing.constant = -insets.side
-        metadataBottom.constant = -insets.metadata
-        playbackCenter.constant = -(insets.playback + Self.playbackSlotHeight / 2)
-        badgeTop.constant = insets.badgeTop
-    }
-
     var previewArtworkView: UIView { artworkView }
+    var isPreviewArtworkLiftAnimating: Bool { nativeFocusTransition != nil }
     var previewArtworkBounds: CGRect {
         let focusedFrame = artworkView.focusedFrameGuide.layoutFrame
         return isFocused && !focusedFrame.isEmpty ? focusedFrame : artworkView.bounds
     }
-    var previewCornerRadius: CGFloat { Self.cornerRadius }
-    var previewArtworkLoaded: Bool {
-        artworkView.image != nil && artworkView.image !== Self.placeholder
+    var previewArtworkPresentationLayer: CALayer? {
+        guard artworkView.layer.animationKeys()?.isEmpty == false else { return nil }
+        return artworkView.layer.presentation()
     }
+    var previewCornerRadius: CGFloat { Self.cornerRadius }
+    var previewArtworkLoaded: Bool { artworkView.image != nil && artworkView.image !== Self.placeholder }
 
     private func loadArtwork(_ artwork: MediaArtwork, cache: ImageCacheManager) {
         var seen = Set<URL>()
@@ -335,10 +335,6 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
             let image = await cache.image(for: url)
             guard !Task.isCancelled, let self else { return }
             self.setLogo(image)
-            if !self.artworkView.transform.isIdentity {
-                self.layoutIfNeeded()
-                self.setTypographyFocus(true)
-            }
         }
     }
 
@@ -346,7 +342,19 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
         logoView.image = image
         logoView.isHidden = image == nil
         titleLabel.isHidden = image != nil
-        logoWidth.constant = image.map { min(336, 112 * $0.size.width / max(1, $0.size.height)) } ?? 0
+        guard let size = image?.size, size.width > 0, size.height > 0 else {
+            logoWidth.constant = 0
+            logoHeight.constant = 0
+            return
+        }
+        let aspectRatio = size.width / size.height
+        let wideRatio: CGFloat = 2.5
+        let compactRatio: CGFloat = 2
+        let compactness = min(1, max(0, (wideRatio - aspectRatio) / (wideRatio - compactRatio)))
+        let maxHeight = Self.wideLogoMaxHeight + compactness * (Self.titleSlotHeight - Self.wideLogoMaxHeight)
+        let scale = min(Self.logoMaxWidth / size.width, maxHeight / size.height)
+        logoWidth.constant = size.width * scale
+        logoHeight.constant = size.height * scale
     }
 
     private func setFooterColor(_ tint: UIColor?) {
