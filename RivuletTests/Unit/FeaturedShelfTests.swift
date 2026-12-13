@@ -480,15 +480,15 @@ struct FeaturedShelfTests {
 
     @Test(arguments: ["movie.curated", "movie.curated.1.1"])
     func usesFeaturedPresentationForCuratedPlexHubs(identifier: String) {
-        #expect(PlexHub.isFeaturedHomeHub(identifier, isContinueWatching: false, provider: .plex))
-        #expect(!PlexHub.isFeaturedHomeHub(identifier, isContinueWatching: true, provider: .plex))
-        #expect(!PlexHub.isFeaturedHomeHub(identifier, isContinueWatching: false, provider: .jellyfin))
-        #expect(!PlexHub.isFeaturedHomeHub(identifier, isContinueWatching: false, provider: .emby))
+        #expect(PlexHub.isFeaturedHub(identifier, isContinueWatching: false, provider: .plex))
+        #expect(PlexHub.isFeaturedHub(identifier, isContinueWatching: true, provider: .plex) == false)
+        #expect(PlexHub.isFeaturedHub(identifier, isContinueWatching: false, provider: .jellyfin) == false)
+        #expect(PlexHub.isFeaturedHub(identifier, isContinueWatching: false, provider: .emby) == false)
     }
 
     @Test(arguments: ["movie.curatedSpecial", "show.curated.1.1", "movie.recentlyAdded", ""])
     func keepsOtherPlexHubsInTheirUsualLayout(identifier: String) {
-        #expect(!PlexHub.isFeaturedHomeHub(identifier, isContinueWatching: false, provider: .plex))
+        #expect(PlexHub.isFeaturedHub(identifier, isContinueWatching: false, provider: .plex) == false)
     }
 
     @Test
@@ -511,8 +511,7 @@ struct FeaturedShelfTests {
         #expect(art.logo?.path == "/logo")
         #expect(cached.items.first?.genres == ["Comedy"])
         #expect(cached.title == "Julefilmer")
-        #expect(PlexHub.isFeaturedHomeHub(cached.hubIdentifier, isContinueWatching: cached.isContinueWatching,
-                                         provider: .plex))
+        #expect(PlexHub.isFeaturedHub(cached.hubIdentifier, isContinueWatching: cached.isContinueWatching, provider: .plex))
     }
 
     @Test

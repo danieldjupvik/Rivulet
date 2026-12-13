@@ -419,7 +419,7 @@ final class PlexProvider: MediaProvider, @unchecked Sendable {
             try await networkManager.getPromotedHubs(
                 serverURL: serverURL, authToken: authToken, sectionIDs: libraries.map(\.id)
             ).mapValues { hubs in
-                hubs.map { PlexMediaMapper.hub($0, providerID: id, serverURL: serverURL, authToken: authToken, forHome: true) }
+                hubs.map { PlexMediaMapper.hub($0, providerID: id, serverURL: serverURL, authToken: authToken) }
             }
         }
     }

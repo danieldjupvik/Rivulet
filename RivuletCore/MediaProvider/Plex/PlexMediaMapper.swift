@@ -583,12 +583,12 @@ enum PlexMediaMapper {
         _ hub: PlexHub,
         providerID: String,
         serverURL: String,
-        authToken: String,
-        forHome: Bool = false
+        authToken: String
     ) -> MediaHub {
         let style: MediaHub.HubStyle = {
-            if forHome, PlexHub.isFeaturedHomeHub(hub.hubIdentifier, isContinueWatching: hub.isContinueWatching,
-                                                  provider: .plex) { return .featured }
+            if PlexHub.isFeaturedHub(hub.hubIdentifier, isContinueWatching: hub.isContinueWatching, provider: .plex) {
+                return .featured
+            }
             switch hub.type {
             case "hero": return .hero
             case "clip": return .clip

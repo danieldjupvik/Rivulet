@@ -27,6 +27,160 @@ extension FeaturedShelfTests {
                  style: .featured, items: items, pagingKey: pagingKey)
     }
 
+    @Test(arguments: [MediaLibrary.LibraryKind.movies, .shows, .mixed])
+    func libraryRefreshChangesTheFeedEvenWithAnIdenticalFirstPage(kind: MediaLibrary.LibraryKind) async throws {
+        let provider = StubMediaProvider(id: "plex:server")
+        let library = MediaLibrary(id: "7", providerID: provider.id, title: "Library", kind: kind)
+        provider.hubsByLibrary[library.id] = [makeHub(makeMovies(1...2))]
+        let loader = LibraryRowLoader()
+
+        #expect(try await loader.load(provider, library))
+        let hub = try #require(loader.rows.first)
+        var pages = FeaturedShelfPages()
+        let last = try #require(hub.items.last)
+        let page = try #require(pages.page(for: hub, approaching: last))
+        pages.apply(PagedResult(items: [], total: hub.items.count, nextPage: nil), request: page, hub: hub)
+        #expect(pages.page(for: hub, approaching: last) == nil)
+
+        #expect(try await loader.load(provider, library))
+        let updated = try #require(loader.rows.first)
+        #expect(hub.items == updated.items)
+        let old = FeaturedShelfPages.Feed(hub)
+        let new = FeaturedShelfPages.Feed(updated)
+        #expect(old != new)
+        #expect(pages.reload(from: old, to: new, pending: nil, visible: [last.id]) == page)
+    }
+
+    @Test
+    func lateLibraryResponseCannotRestoreAnOlderFeaturedRow() async throws {
+        let loader = LibraryRowLoader()
+        let library = MediaLibrary(id: "7", providerID: "plex:server", title: "Library", kind: .movies)
+        let old = StubMediaProvider(id: library.providerID)
+        let current = StubMediaProvider(id: library.providerID)
+        old.hubsByLibrary[library.id] = [makeHub(makeMovies(1...2))]
+        current.hubsByLibrary[library.id] = [makeHub(makeMovies(3...4))]
+        let (held, release) = AsyncStream.makeStream(of: Void.self)
+        defer { release.finish() }
+        old.hubsGate = { for await _ in held { break } }
+        let first = Task.immediate { @MainActor in try await loader.load(old, library) }
+        #expect(try await loader.load(current, library))
+        release.finish()
+        #expect(try await first.value == false)
+        #expect(loader.rows.first?.items.first?.ref.itemID == "3")
+    }
+
+    private final class LibraryNetwork: PlexNetworkManager, @unchecked Sendable {
+        var calls: [(key: String, offset: Int)] = []
+        var reply = "2"
+        var beforeReply: (() -> Void)?
+
+        override func getHubItems(serverURL: String, authToken: String, hubKey: String, hubIdentifier: String?,
+                                  start: Int, count: Int) async throws -> (items: [PlexMetadata], totalSize: Int?) {
+            calls.append((hubKey, start))
+            let item = PlexMetadata(ratingKey: reply, type: "show", title: "Series")
+            beforeReply?()
+            return ([item], 2)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func tvCachedFeaturedRowPagesThroughTheLiveSelectedServer(connectionChangesWhileVisible: Bool) async throws {
+        let network = LibraryNetwork()
+        let registry = MediaProviderRegistry()
+        let cached = makeHub([makeMovie(1, title: "One")])
+        let live = PlexProvider(machineIdentifier: "restored", displayName: "Plex", serverURL: "https://plex.test",
+                                authToken: "test", networkManager: network)
+        if connectionChangesWhileVisible {
+            registry.register(StubMediaProvider(id: cached.providerID))
+        } else {
+            registry.register(live)
+        }
+        let shelf = TVFeaturedShelf(hub: cached, registry: registry, visible: { [] }, onChange: {})
+        let visible = try #require(shelf.items.last)
+        if connectionChangesWhileVisible { registry.register(live) }
+        shelf.willDisplay(visible)
+        try await waitForPlayerCondition { !shelf.isLoading }
+        #expect(shelf.items.map(\.ref.itemID) == ["1", "2"])
+
+        let movie = PlexMediaMapper.item(PlexMetadata(ratingKey: "1", type: "movie", title: "One"),
+                                         providerID: live.id, serverURL: live.serverURL, authToken: "test")
+        let fresh = MediaHub(id: cached.id, providerID: live.id, title: cached.title, style: .featured,
+                             items: [movie], pagingKey: cached.pagingKey, featuredRefresh: 1)
+        network.reply = "3"
+        shelf.update(fresh)
+        try await waitForPlayerCondition { !shelf.isLoading }
+        #expect(network.calls.map(\.offset) == [1, 1])
+        #expect(shelf.items.map(\.ref.itemID) == ["1", "3"])
+        #expect(shelf.items.allSatisfy { $0.ref.providerID == visible.ref.providerID })
+    }
+
+    @Test
+    func tvLibraryPagesOnItsOwnServerAndRefreshesOncePerPublishedRow() async throws {
+        let network = LibraryNetwork()
+        let provider = PlexProvider(machineIdentifier: "server", displayName: "Library", serverURL: "https://plex.test",
+                                    authToken: "test", networkManager: network)
+        let registry = MediaProviderRegistry()
+        registry.register(provider)
+        registry.register(StubMediaProvider(id: "plex:selected"))
+        let movie = makeMovie(1, title: "One")
+        let key = "/hubs/items?identifier=movie.curated.7&curatedHubSeed=library"
+        let hub = MediaHub(id: "movie.curated.7", providerID: provider.id, title: "Picks",
+                           style: .featured, items: [movie], pagingKey: key)
+        let row = ServerDataStore.row(hub)
+        let initial = try #require(row.featuredHub(provider: .plex, refresh: 1))
+        #expect(initial.id == row.id)
+        #expect(initial.providerID == provider.id)
+        #expect(row.featuredHub(provider: .jellyfin, refresh: 1) == nil)
+        let shelf = TVFeaturedShelf(hub: initial, registry: registry, secondaryProviderID: provider.id,
+                                    visible: { [movie.id] }, onChange: {})
+        shelf.willDisplay(movie)
+        shelf.willDisplay(movie)
+        try await waitForPlayerCondition { !shelf.isLoading }
+        #expect(shelf.items.map(\.ref.itemID) == ["1", "2"])
+        #expect(shelf.total == 2)
+        shelf.update(initial)
+        #expect(!shelf.isLoading)
+
+        network.reply = "3"
+        shelf.update(try #require(row.featuredHub(provider: .plex, refresh: 2)))
+        try await waitForPlayerCondition { !shelf.isLoading }
+        #expect(shelf.items.map(\.ref.itemID) == ["1", "3"])
+        #expect(network.calls.map(\.key) == [key, key])
+        #expect(network.calls.map(\.offset) == [1, 1])
+
+        registry.unregister(providerID: provider.id)
+        shelf.update(try #require(row.featuredHub(provider: .plex, refresh: 3)))
+        try await waitForPlayerCondition { !shelf.isLoading }
+        #expect(shelf.items.map(\.ref.itemID) == ["1", "3"])
+    }
+
+    @Test
+    func tvLibraryDiscardsAnInFlightPageAfterPlexChangesTheSeed() async throws {
+        let network = LibraryNetwork()
+        let registry = MediaProviderRegistry()
+        registry.register(PlexProvider(machineIdentifier: "server", displayName: "Library", serverURL: "https://plex.test",
+                                       authToken: "test", networkManager: network))
+        let movie = makeMovie(1, title: "One")
+        let row = CachedHomeHub(id: "hub:7:movie.curated.7", title: "Picks", isContinueWatching: false,
+                                hubKey: "/hubs/items", hubIdentifier: "movie.curated.7", totalSize: nil, items: [movie])
+        let initial = try #require(row.featuredHub(provider: .plex, refresh: 1))
+        let newKey = "/hubs/items?identifier=movie.curated.7&curatedHubSeed=new"
+        var replacement = initial
+        replacement.pagingKey = newKey
+        var updates = 0
+        let shelf = TVFeaturedShelf(hub: initial, registry: registry, visible: { [] }, onChange: { updates += 1 })
+        network.beforeReply = { [weak network, weak shelf] in
+            network?.beforeReply = nil
+            network?.reply = "3"
+            shelf?.update(replacement)
+        }
+        shelf.willDisplay(movie)
+        try await waitForPlayerCondition { !shelf.isLoading }
+        #expect(network.calls.map(\.key) == ["/hubs/items?identifier=movie.curated.7", newKey])
+        #expect(shelf.items.map(\.ref.itemID) == ["1", "3"])
+        #expect(updates == 2)
+    }
+
     @Test(arguments: [false, true])
     func refreshRechecksVisibleMoviesWhenPagingBecomesPossible(hadKey: Bool) {
         let movies = makeMovies(1...20)

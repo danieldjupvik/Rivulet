@@ -116,6 +116,25 @@ nonisolated enum HomeFeed {
     }
 }
 
+/// Manual refresh and a watch-state change can request the same library concurrently.
+@Observable @MainActor
+final class LibraryRowLoader {
+    private(set) var rows: [MediaHub] = []
+    @ObservationIgnored private var order = AnswerOrder<MediaLibrary>()
+
+    func load(_ provider: any MediaProvider, _ library: MediaLibrary) async throws -> Bool {
+        let ticket = order.ask()
+        var rows = try await HomeFeed.libraryRows(provider, library)
+        try Task.checkCancellation()
+        guard order.takes(ticket, for: library) else { return false }
+        for index in rows.indices where rows[index].style == .featured {
+            rows[index].featuredRefresh = ticket
+        }
+        self.rows = rows
+        return true
+    }
+}
+
 extension MediaHub {
     /// Continue Watching, On Deck and in-progress rows, matched on the identifier like tvOS
     /// `PlexDataStore.isContinueWatchingFamily`, never on the localized title.

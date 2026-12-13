@@ -319,8 +319,8 @@ nonisolated struct PlexHub: Codable, Identifiable, Hashable, Sendable {
 }
 
 extension PlexHub {
-    nonisolated static func isFeaturedHomeHub(_ identifier: String?, isContinueWatching: Bool,
-                                              provider: MediaProviderKind) -> Bool {
+    nonisolated static func isFeaturedHub(_ identifier: String?, isContinueWatching: Bool,
+                                          provider: MediaProviderKind) -> Bool {
         guard provider == .plex, !isContinueWatching, let identifier else { return false }
         return identifier == "movie.curated" || identifier.hasPrefix("movie.curated.")
     }

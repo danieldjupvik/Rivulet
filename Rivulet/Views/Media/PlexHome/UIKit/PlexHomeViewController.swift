@@ -553,6 +553,7 @@ final class PlexHomeViewController: UIViewController {
     /// A provider library's own rows (Continue Watching, Recently Added), the
     /// counterpart of `dataStore.libraryItemsByKey[key]` for Plex.
     private var providerLibraryRows: CachedHomeRail = []
+    private var providerLibraryOrder = AnswerOrder<MediaLibrary>()
     /// MediaItem hero for a provider library, and for a Home of other servers only.
     private var providerHeroItems: [MediaItem] = []
 
@@ -632,6 +633,7 @@ final class PlexHomeViewController: UIViewController {
         var hasReachedEnd: Bool
     }
     private var paginationStates: [HomeSectionID: PaginationState] = [:]
+    private var featuredShelves: [HomeSectionID: TVFeaturedShelf] = [:]
 
     /// Continue Watching cards hidden ahead of the server: Remove, and Mark as
     /// Watched on a title with no successor (`hideFromContinueWatching`). Each
@@ -1356,6 +1358,7 @@ final class PlexHomeViewController: UIViewController {
               let serverURL = authManager.selectedServerURL,
               let token = authManager.selectedServerToken else { return }
         isLoadingLibraryHubs = (dataStore.libraryHubs[key] == nil)
+        let ticket = dataStore.libraryHubOrder.ask()
         updateHomeState()
         // The Collections list (type 18), fetched beside the hubs and awaited
         // before the apply. No sort: the server's titleSort order is
@@ -1370,10 +1373,14 @@ final class PlexHomeViewController: UIViewController {
             let hubs = try await PlexNetworkManager.shared.getLibraryHubs(
                 serverURL: serverURL, authToken: token, sectionId: key
             )
-            dataStore.libraryHubs[key] = hubs
-            // Project to the MediaItem rail the library page renders from; also bumps libraryHubsVersion and
-            // writes the flat library cache for next launch.
-            dataStore.projectLibraryItems(forKey: key)
+            guard !Task.isCancelled, authManager.selectedServerToken == token else {
+                isLoadingLibraryHubs = false
+                return
+            }
+            if dataStore.libraryHubOrder.takes(ticket, for: key) {
+                dataStore.libraryHubs[key] = hubs
+                dataStore.projectLibraryItems(forKey: key)
+            }
             libraryHubsError = nil
         } catch {
             // Keep stale content if we have any; only surface the error when
@@ -1415,14 +1422,17 @@ final class PlexHomeViewController: UIViewController {
     }
 
     /// The provider half of `refreshThisLibraryHubs`: rows, collections and
-    /// hero for a non-Plex library. A failed fetch keeps what was there.
+    /// hero for a secondary server's library. A failed fetch keeps what was there.
     private func refreshProviderLibrary(_ library: MediaLibrary) async {
         guard let provider = MediaProviderRegistry.shared.provider(for: library.providerID) else { return }
+        let ticket = providerLibraryOrder.ask()
         async let rows = provider.hubs(in: library)
         async let collections = provider.collections(in: library)
         var heroChanged = false
         do {
-            providerLibraryRows = try await rows.map(ServerDataStore.row)
+            let fetched = try await rows
+            guard !Task.isCancelled, providerLibraryOrder.takes(ticket, for: library) else { return }
+            providerLibraryRows = fetched.map(ServerDataStore.row)
             let hero = Self.heroItems(from: providerLibraryRows)
             heroChanged = hero.map(\.ref.itemID) != providerHeroItems.map(\.ref.itemID)
             providerHeroItems = hero
@@ -3970,6 +3980,7 @@ final class PlexHomeViewController: UIViewController {
         }
         let computeStart = ProcessInfo.processInfo.systemUptime
         let sections = computeSections()
+        featuredShelves = featuredShelves.filter { id, _ in sections.contains { $0.id == id && $0.isFeatured } }
         let computeMs = Int((ProcessInfo.processInfo.systemUptime - computeStart) * 1000)
         if computeMs > 200 { StartupTimer.mark("  computeSections \(computeMs)ms") }
         let featuredTitleChanged = sections.contains { section in
@@ -4178,7 +4189,7 @@ final class PlexHomeViewController: UIViewController {
         cell.configure(
             kind: Self.shelfTileKind(for: section),
             realCount: shelfRealCount(section),
-            hasSkeleton: paginationStates[section.id]?.isLoadingMore == true,
+            hasSkeleton: featuredShelves[section.id]?.isLoading ?? (paginationStates[section.id]?.isLoadingMore == true),
             contentToken: Self.shelfContentToken(section),
             initialOffset: shelfOffsets[sectionID] ?? 0,
             captionHeight: Self.shelfCaptionHeight(section),
@@ -4411,6 +4422,10 @@ final class PlexHomeViewController: UIViewController {
     /// a tile within 5 of the loaded tail displays, fetch the next page.
     private func shelfWillDisplay(sectionID: HomeSectionID, itemIndex: Int) {
         guard let section = shelfSection(id: sectionID) else { return }
+        if let shelf = featuredShelves[sectionID] {
+            if let item = section.items[safe: itemIndex] { shelf.willDisplay(item) }
+            return
+        }
         switch section.kind {
         case .continueWatching, .recentlyAdded:
             break
@@ -4984,29 +4999,16 @@ final class PlexHomeViewController: UIViewController {
                 sections.append(.liveChannels(cards: LiveTVDataStore.shared.homeFavoriteCards))
                 continue
             }
-            let id = HomeSectionID(raw: hub.id)
-            let merged = mergedItems(forSection: id, initial: hub.items)
-            var items = merged.items
+            var section = hubSection(hub, provider: kind, refresh: dataStore.promotedRefresh)
             if hub.isContinueWatching {
                 // One title in two of this server's libraries is one card (#470).
-                let cards = ContinueWatchingMerge.merge([items], keys: { $0.identity ?? [] }, watched: \.userState.lastViewedAt)
+                let cards = ContinueWatchingMerge.merge([section.items], keys: { $0.identity ?? [] }, watched: \.userState.lastViewedAt)
                     .filter { card in !card.copies.contains { pendingCWRemovals.contains($0.ref) } }
                 for card in cards where !card.others.isEmpty { cwOthers[card.item.ref] = card.others }
-                items = cards.map(\.item)
+                section.items = cards.map(\.item)
                 // Its only card is hidden: the row leaves with it, as the merged row does.
-                if items.isEmpty { continue }
+                if section.items.isEmpty { continue }
             }
-            var section = HomeSectionData.hub(
-                id: id,
-                title: hub.title,
-                items: items,
-                isContinueWatching: hub.isContinueWatching,
-                hubKey: hub.hubKey,
-                hubIdentifier: hub.hubIdentifier,
-                totalSize: merged.totalSize ?? hub.totalSize
-            )
-            section.isFeatured = PlexHub.isFeaturedHomeHub(hub.hubIdentifier,
-                                                          isContinueWatching: hub.isContinueWatching, provider: kind)
             section.sourceBadge = labelsServers
                 ? Self.serverName(providerID: hub.items.first?.ref.providerID, kind: kind) : nil
             sections.append(section)
@@ -5210,9 +5212,7 @@ final class PlexHomeViewController: UIViewController {
 
     /// Library-mode section assembly: hero (from the library's own hubs) +
     /// one row per library hub, in Plex's order — its Continue Watching,
-    /// Recently Added/Released, genre rows, etc. No watchlist row, no
-    /// recommendations. Rows reuse the home's hub pipeline verbatim, so they
-    /// get `mergedItems` pagination (hubKey) for free.
+    /// Recently Added/Released, genre rows, etc.
     private func computeLibrarySections(libraryKey key: String, libraryTitle: String) -> [HomeSectionData] {
         var sections: [HomeSectionData] = []
 
@@ -5234,27 +5234,23 @@ final class PlexHomeViewController: UIViewController {
         let firstHubRow = sections.count
         var hubRowKinds: [(isContinueWatching: Bool, isRecent: Bool)] = []
         let hubRows = providerLibrary == nil ? (dataStore.libraryItemsByKey[key] ?? []) : providerLibraryRows
+        let kind = providerLibrary.flatMap { MediaProviderRegistry.shared.kind(of: $0.providerID) } ?? .plex
+        let refresh = if let providerLibrary {
+            providerLibraryOrder.acceptedTicket(for: providerLibrary)
+        } else {
+            dataStore.libraryRefreshes[key]
+        }
         for hub in hubRows {
             if !showRecentRows, Self.isRecentRow(hub) { continue }
             if !showDiscoveryRows, !isEssentialRow(hub) { continue }
-            let id = HomeSectionID(raw: hub.id)
-            let merged = mergedItems(forSection: id, initial: hub.items)
-            var items = merged.items
+            var section = hubSection(hub, provider: kind, refresh: refresh ?? 0)
             if hub.isContinueWatching, !pendingCWRemovals.isEmpty {
-                items.removeAll { pendingCWRemovals.contains($0.ref) }
+                section.items.removeAll { pendingCWRemovals.contains($0.ref) }
                 // Its only card is hidden: the row leaves with it.
-                if items.isEmpty { continue }
+                if section.items.isEmpty { continue }
             }
             hubRowKinds.append((isContinueWatching: hub.isContinueWatching, isRecent: Self.isRecentRow(hub)))
-            sections.append(.hub(
-                id: id,
-                title: hub.title,
-                items: items,
-                isContinueWatching: hub.isContinueWatching,
-                hubKey: hub.hubKey,
-                hubIdentifier: hub.hubIdentifier,
-                totalSize: merged.totalSize ?? hub.totalSize
-            ))
+            sections.append(section)
         }
 
         // Collections: placed after the gates, so it follows whatever CW and
@@ -5348,6 +5344,38 @@ final class PlexHomeViewController: UIViewController {
             return true
         }
         return (hub.title ?? "").lowercased().contains("continue")
+    }
+
+    private func hubSection(_ hub: CachedHomeHub, provider: MediaProviderKind, refresh: Int) -> HomeSectionData {
+        let id = HomeSectionID(raw: hub.id)
+        let merged: (items: [MediaItem], totalSize: Int?)
+        let featured = hub.featuredHub(provider: provider, refresh: refresh)
+        if let featured {
+            let shelf = featuredShelves[id] ?? TVFeaturedShelf(
+                hub: featured, registry: .shared, secondaryProviderID: providerLibrary?.providerID,
+                visible: { [weak self] in self?.visibleShelfItems(id) ?? [] },
+                onChange: { [weak self] in self?.setNeedsSnapshotApply() }
+            )
+            shelf.update(featured)
+            featuredShelves[id] = shelf
+            merged = (shelf.items, shelf.total)
+        } else {
+            merged = mergedItems(forSection: id, initial: hub.items)
+        }
+        var section = HomeSectionData.hub(
+            id: id, title: hub.title, items: merged.items, isContinueWatching: hub.isContinueWatching,
+            hubKey: hub.hubKey, hubIdentifier: hub.hubIdentifier, totalSize: merged.totalSize ?? hub.totalSize
+        )
+        section.isFeatured = featured != nil
+        return section
+    }
+
+    private func visibleShelfItems(_ id: HomeSectionID) -> Set<MediaItemRef> {
+        guard let index = sectionsSnapshot.firstIndex(where: { $0.id == id }),
+              let row = collectionView.cellForItem(at: IndexPath(item: 0, section: index)) as? ShelfRowCell,
+              let inner = row.rowCollectionView else { return [] }
+        let items = sectionsSnapshot[index].items
+        return Set(inner.indexPathsForVisibleItems.compactMap { items[safe: $0.item]?.id })
     }
 
     /// Merged items (initial plus paginated-in) and total size for a section, seeding its state on
