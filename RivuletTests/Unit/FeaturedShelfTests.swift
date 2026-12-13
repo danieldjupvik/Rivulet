@@ -307,7 +307,7 @@ struct FeaturedShelfTests {
 
     @Test
     func clearingFeaturedLogosDropsCachedAndPendingImagesAtTheSameURL() async throws {
-        let url = URL(filePath: "/logo.png")
+        let url = URL(filePath: "/logo.svg")
         let pixels = CGSize(width: 352, height: 156)
         let original = try #require(solidImage(.red).cgImage)
         let updated = try #require(solidImage(.blue).cgImage)
@@ -324,7 +324,9 @@ struct FeaturedShelfTests {
             return updated
         }
         #expect(await logos.prepare(url, pixels: pixels) === original)
-        let pending = Task { await logos.prepare(url, pixels: CGSize(width: 528, height: 234)) }
+        let pending = Task {
+            await logos.prepare(url, pixels: CGSize(width: 528, height: 234), platformCache: { _ in original })
+        }
         try await waitForPlayerCondition { loads == 2 }
         logos.invalidate()
         #expect(logos.image(for: url) == nil)
@@ -335,11 +337,15 @@ struct FeaturedShelfTests {
         #expect(loads == 3)
     }
 
+    private func undersizedLogo() throws -> CGImage {
+        try #require(solidImage(.red, size: CGSize(width: 280, height: 56)).cgImage)
+    }
+
     @Test
     func featuredLogoReusesThePlatformBitmapBeforeDownloading() async throws {
         let url = try #require(URL(string: "https://example.com/logo.png"))
         let pixels = CGSize(width: 352, height: 156)
-        let bitmap = try #require(solidImage(.red).cgImage)
+        let bitmap = try undersizedLogo()
         var loads = 0
         let logos = FeaturedLogos { _, _ in
             loads += 1
@@ -348,9 +354,52 @@ struct FeaturedShelfTests {
         let hit = await logos.prepare(url, pixels: pixels, platformCache: { $0 == url ? bitmap : nil })
         #expect(hit === bitmap)
         #expect(loads == 0)
-        let miss = await logos.prepare(url, pixels: pixels, platformCache: { _ in nil })
+        let miss = await logos.prepare(url, pixels: pixels)
         #expect(miss == nil)
         #expect(loads == 1)
+    }
+
+    @Test
+    func featuredLogoKeepsCachedSVGWhenUpgradeFailsAndRetries() async throws {
+        let url = try #require(URL(string: "https://example.com/logo.svg"))
+        let pixels = CGSize(width: 352, height: 156)
+        let small = try undersizedLogo()
+        let large = try #require(solidImage(.blue, size: CGSize(width: 320, height: 64)).cgImage)
+        var loads = 0
+        let logos = FeaturedLogos { _, size in
+            loads += 1
+            #expect(size == pixels)
+            return loads == 1 ? nil : large
+        }
+        #expect(await logos.prepare(url, pixels: pixels, platformCache: { _ in large }) === large)
+        #expect(loads == 0)
+        #expect(await logos.prepare(url, pixels: pixels, platformCache: { _ in small }) === small)
+        #expect(loads == 1)
+        #expect(await logos.prepare(url, pixels: pixels, platformCache: { _ in small }) === large)
+        #expect(loads == 2)
+    }
+
+    @Test
+    func extensionlessLogoUsesCachedSVGBytesWithoutRefetching() async throws {
+        let url = try #require(URL(string: "https://example.com/\(UUID())/clearLogo?X-Plex-Token=test"))
+        let request = ArtworkRequest.request(for: url)
+        let pixels = CGSize(width: 352, height: 156)
+        let small = try undersizedLogo()
+        let logos = FeaturedLogos { _, _ in
+            Issue.record("A cached extensionless logo should not trigger a download")
+            return nil
+        }
+        let prefetch = Task.immediate { await logos.prepare(url, pixels: pixels, platformCache: { _ in small }) }
+        let visibleAfterEviction = Task.immediate { await logos.prepare(url, pixels: pixels) }
+        #expect(await prefetch.value === small)
+        #expect(await visibleAfterEviction.value === small)
+
+        let svg = Data(#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 5 1"><rect width="5" height="1"/></svg>"#.utf8)
+        let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+        ArtworkRequest.urlCache.storeCachedResponse(CachedURLResponse(response: response, data: svg), for: request)
+        defer { ArtworkRequest.urlCache.removeCachedResponse(for: request) }
+        let upgraded = await logos.prepare(url, pixels: pixels, platformCache: { _ in small })
+        #expect(upgraded?.width == Int(pixels.width))
     }
 
     @Test(arguments: [1, 3])
@@ -423,6 +472,8 @@ struct FeaturedShelfTests {
         let larger = try #require(await logos.prepare(url, pixels: CGSize(width: 528, height: 234)))
         #expect(larger.width > image.width)
         try FileManager.default.removeItem(at: url)
+        let failedUpgrade = await logos.prepare(url, pixels: CGSize(width: 704, height: 312))
+        #expect(failedUpgrade === larger)
         let reused = await logos.prepare(url, pixels: pixels)
         #expect(reused === larger)
     }
@@ -631,6 +682,36 @@ struct FeaturedShelfTests {
         #expect(artwork.image !== original)
     }
 
+    @Test
+    func squareArtwork404StartsFallbackBeforeDeadline() async throws {
+        let base = try #require(URL(string: "https://example.com/library/metadata/7"))
+        let square = FeaturedArtwork(kind: .square, url: base.appendingPathComponent("squareArt"))
+        let backdrop = FeaturedArtwork(kind: .backdrop, url: base.appendingPathComponent("art"))
+        let session = FeaturedArtworkProtocol.makeSession()
+        defer { session.invalidateAndCancel() }
+        let timer = AsyncStream<Void>.makeStream()
+        let squareStatus = Mutex<Int?>(nil)
+        var displayed: FeaturedArtwork?
+        let task = Task {
+            await FeaturedArtwork.load([square, backdrop][...], showingCached: false, waitForFallback: {
+                for await _ in timer.stream { break }
+            }, fetch: { request -> Data? in
+                if request == backdrop {
+                    let status = squareStatus.withLock { $0 }
+                    #expect(status == 404)
+                }
+                guard let (data, response) = try? await session.data(from: request.url),
+                      let http = response as? HTTPURLResponse else { return nil }
+                if request == square { squareStatus.withLock { $0 = http.statusCode } }
+                return http.statusCode == 200 ? data : nil
+            }) { request, _ in displayed = request }
+        }
+        defer { task.cancel() }
+        try await waitForPlayerCondition { displayed == backdrop }
+        timer.continuation.finish()
+        await task.value
+    }
+
     @Test(arguments: [true, false], [true, false])
     func fallsBackWhenPreferredArtworkIsUnavailable(hasBackdrop: Bool, delayedSquare: Bool) async throws {
         let key = delayedSquare ? "delayed-\(UUID().uuidString)" : "7"
@@ -652,9 +733,7 @@ struct FeaturedShelfTests {
         defer { cell.prepareForReuse() }
 
         cell.configure(item: item, imageCache: cache)
-        // A local 404 should bypass the square artwork's 350 ms head start.
-        let timeout: Duration = delayedSquare ? .seconds(2) : .milliseconds(300)
-        try await waitForPlayerCondition(timeout: timeout) { cell.previewArtworkLoaded }
+        try await waitForPlayerCondition(timeout: .seconds(5)) { cell.previewArtworkLoaded }
         let artwork = try #require(cell.previewArtworkView as? UIImageView)
         let decoded = try #require(cache.cachedImage(for: fallback, quality: quality))
         #expect(artwork.image === decoded)

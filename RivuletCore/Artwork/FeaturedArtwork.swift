@@ -21,6 +21,9 @@ nonisolated struct FeaturedArtwork: Hashable, Sendable {
 
     @MainActor
     static func load<Bitmap: Sendable>(_ requests: ArraySlice<Self>, showingCached: Bool,
+                                       waitForFallback: @escaping @Sendable () async -> Void = {
+                                           try? await Task.sleep(for: .milliseconds(350))
+                                       },
                                        fetch: @escaping @Sendable (Self) async -> Bitmap?,
                                        display: (Self, Bitmap) async -> Void) async {
         @Sendable func firstAvailable(_ candidates: ArraySlice<Self>) async -> (Self, Bitmap)? {
@@ -41,7 +44,7 @@ nonisolated struct FeaturedArtwork: Hashable, Sendable {
         await withTaskGroup(of: (Self, Bitmap)?.self) { group in
             group.addTask { await firstAvailable(requests.prefix(1)) }
             group.addTask {
-                try? await Task.sleep(for: .milliseconds(350))
+                await waitForFallback()
                 return nil
             }
             // Either a square miss or the deadline starts the same fallback, whichever comes first.

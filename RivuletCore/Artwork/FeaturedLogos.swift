@@ -35,6 +35,15 @@ final class FeaturedLogos {
     private struct Request: Hashable {
         let url: URL
         let pixels: CGSize
+
+        func canReusePlatformImage(_ image: CGImage) -> Bool {
+            // Platform caches decode raster originals at full size. Only SVG can gain pixels.
+            let ext = url.pathExtension.lowercased()
+            guard ext.isEmpty || ext == "svg" else { return true }
+            let size = CGSize(width: image.width, height: image.height)
+            let required = FeaturedLogoLayout.adaptiveSize(for: size, fitting: pixels)
+            return size.width >= required.width && size.height >= required.height
+        }
     }
 
     private final class Entry {
@@ -85,18 +94,22 @@ final class FeaturedLogos {
                  platformCache: @MainActor @Sendable (URL) -> CGImage? = { _ in nil }) async -> CGImage? {
         guard !Task.isCancelled, pixels.width > 0, pixels.height > 0 else { return nil }
         let request = Request(url: url, pixels: pixels)
-        if let hit = cached(request) ?? platformCache(url) { return hit }
+        if let hit = cached(request) { return hit }
+        let platformImage = platformCache(url)
+        if let platformImage, request.canReusePlatformImage(platformImage) { return platformImage }
+
         let task: Task<CGImage?, Never>
         if let existing = pending[request] {
             pending[request]?.waiters += 1
             task = existing.task
         } else {
-            task = Task { await download(request) }
+            task = Task { await download(request, fallback: platformImage) }
             pending[request] = Download(task: task)
         }
         return await withTaskCancellationHandler {
-            let image = await task.value
-            return Task.isCancelled ? nil : image
+            let bitmap = await task.value
+            guard !Task.isCancelled, !task.isCancelled else { return nil }
+            return bitmap ?? platformImage ?? image(for: url)
         } onCancel: {
             Task { @MainActor in
                 guard let current = self.pending[request], current.task == task else { return }
@@ -110,16 +123,27 @@ final class FeaturedLogos {
         }
     }
 
-    private func download(_ request: Request) async -> CGImage? {
+    private func download(_ request: Request, fallback: CGImage?) async -> CGImage? {
         guard !Task.isCancelled else { return nil }
-        let result = await load(request.url, request.pixels)
+        let result = if fallback != nil, request.url.pathExtension.isEmpty {
+            await Self.cachedSVG(for: request)
+        } else {
+            await load(request.url, request.pixels)
+        }
         guard !Task.isCancelled else { return nil }
         pending[request] = nil
         if let hit = cached(request) { return hit }
-        guard let result else { return nil }
+        guard let result else { return fallback }
         let cost = result.bytesPerRow * result.height
         recent.setObject(Entry(pixels: request.pixels, image: result), forKey: request.url as NSURL, cost: cost)
         return result
+    }
+
+    @concurrent private static func cachedSVG(for request: Request) async -> CGImage? {
+        let key = ArtworkRequest.request(for: request.url)
+        guard let data = ArtworkRequest.urlCache.cachedResponse(for: key)?.data,
+              SVGRasterizer.isSVG(data), !Task.isCancelled else { return nil }
+        return await SVGRasterizer.decode(data, maxPixelSize: max(request.pixels.width, request.pixels.height))
     }
 
     // Plex's photo transcoder can flatten transparency. Downsample the original at decode time.

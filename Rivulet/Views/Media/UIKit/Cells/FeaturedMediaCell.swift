@@ -266,11 +266,15 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
         guard !pending.isEmpty else { return }
         artworkTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
-            if tint == nil, let cached { await self?.updateFooterTint(for: cached.image) }
-            await FeaturedArtwork.load(pending, showingCached: cached != nil, fetch: {
-                await cache.image(for: $0.url, quality: $0.quality)
-            }) { request, image in
-                await self?.showArtwork(image, from: request.url)
+            await withDiscardingTaskGroup { group in
+                if tint == nil, let cached {
+                    group.addTask { [weak self] in await self?.updateFooterTint(for: cached.image) }
+                }
+                await FeaturedArtwork.load(pending, showingCached: cached != nil, fetch: {
+                    await cache.image(for: $0.url, quality: $0.quality)
+                }) { request, image in
+                    await self?.showArtwork(image, from: request.url)
+                }
             }
         }
     }
