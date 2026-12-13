@@ -7,6 +7,33 @@ import UIKit
 
 @MainActor
 struct HeroReconfigurationTests {
+    @Test(arguments: [72, 73, 3239, 3240])
+    func movieResumeCutoffsMatchAcrossTimeUnits(offset: Int) {
+        let media = item("Movie", offset: Double(offset))
+        let plex = PlexMetadata(type: "movie", title: "Movie", duration: 3_600_000, viewOffset: offset * 1000)
+        let expected = offset == 73 || offset == 3239
+        #expect((MovieResumeDisplay(movie: media) != nil) == expected)
+        #expect((MovieResumeDisplay(movie: plex) != nil) == expected)
+    }
+
+    @Test
+    func movieResumeShowsOnlyWholeMinutesAcrossTimeUnits() throws {
+        let cases: [(runtime: Int, offset: Int, expected: String?)] = [
+            (300, 241, nil),
+            (300, 240, String(localized: "\(1)m")),
+            (7200, 3601, String(localized: "\(59)m")),
+            (7200, 3600, String(localized: "\(1)h \(0)m"))
+        ]
+        for (runtime, offset, expected) in cases {
+            let media = item("Movie", offset: Double(offset), runtime: Double(runtime))
+            let plex = PlexMetadata(type: "movie", title: "Movie", duration: runtime * 1000, viewOffset: offset * 1000)
+            let mediaResume = try #require(MovieResumeDisplay(movie: media))
+            let plexResume = try #require(MovieResumeDisplay(movie: plex))
+            #expect(mediaResume.timeLeft == expected)
+            #expect(plexResume.timeLeft == expected)
+        }
+    }
+
     @Test
     func roundedResumeTrackUsesTheActualProgress() throws {
         let pill = HeroPillButton()
@@ -206,9 +233,9 @@ struct HeroReconfigurationTests {
         (view as? UILabel).map { [$0] } ?? view.subviews.flatMap { labels(in: $0) }
     }
 
-    private func item(_ title: String, offset: TimeInterval = 0) -> MediaItem {
+    private func item(_ title: String, offset: TimeInterval = 0, runtime: TimeInterval = 3600) -> MediaItem {
         MediaItem(ref: MediaItemRef(providerID: "test", itemID: title), kind: .movie,
-                  title: title, sortTitle: nil, overview: nil, year: nil, runtime: offset > 0 ? 3600 : nil,
+                  title: title, sortTitle: nil, overview: nil, year: nil, runtime: offset > 0 ? runtime : nil,
                   parentRef: nil, grandparentRef: nil, episodeNumber: nil, seasonNumber: nil,
                   childProgress: nil,
                   userState: MediaUserState(isPlayed: false, viewOffset: offset, isFavorite: false, lastViewedAt: nil),

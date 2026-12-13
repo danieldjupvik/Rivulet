@@ -141,7 +141,7 @@ final class MediaProgressInfoBar: UIView {
         if let rt = runtime {
             let remaining = max(0, rt - offset)
             let seconds = showsProgress && remaining > 0 ? remaining : rt
-            if let timeString = Self.formatSeconds(seconds) {
+            if let timeString = MediaDurationFormatter.formatSeconds(seconds) {
                 parts.append(timeString)
             }
         }
@@ -175,23 +175,6 @@ final class MediaProgressInfoBar: UIView {
             progressFillWidthConstraint.constant = 0
         }
         infoLabel.text = infoText
-    }
-
-    // MARK: - Formatters
-
-    /// "Xh Ym" or "Ym", or nil for sub-minute values. Matches the
-    /// guard `totalMinutes > 0` in `durationFormatted` / `remainingTimeFormatted`.
-    /// Takes seconds (MediaItem uses seconds; Plex path converts upstream via
-    /// item.remainingTimeFormatted).
-    static func formatSeconds(_ seconds: TimeInterval) -> String? {
-        guard let totalMinutes = Int(exactly: (seconds / 60).rounded(.down)), totalMinutes > 0 else { return nil }
-        let hours = totalMinutes / 60
-        let minutes = totalMinutes % 60
-        if hours > 0 {
-            return String(localized: "\(hours)h \(minutes)m")
-        } else {
-            return String(localized: "\(minutes)m")
-        }
     }
 }
 

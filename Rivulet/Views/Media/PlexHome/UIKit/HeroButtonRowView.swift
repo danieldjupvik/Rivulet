@@ -321,66 +321,6 @@ final class HeroButtonRowView: UIView {
     @objc private func nextTapped() { onNext?() }
 }
 
-@MainActor
-struct MovieResumeDisplay {
-    let fraction: Double
-    let timeLeft: String?
-    var accessibilityValue: String? { timeLeft.map { String(localized: "\($0) left") } }
-
-    init?(movie: MediaItem) {
-        guard movie.kind == .movie, !movie.isMetadataOnly, movie.isInProgress,
-              let fraction = movie.watchProgress, let runtime = movie.runtime else { return nil }
-        self.init(fraction: fraction, remainingSeconds: runtime - movie.userState.viewOffset)
-    }
-
-    init?(movie: PlexMetadata) {
-        guard movie.type == "movie", movie.isInProgress, let fraction = movie.watchProgress,
-              let runtime = movie.duration, let offset = movie.viewOffset else { return nil }
-        self.init(fraction: fraction, remainingSeconds: Double(runtime - offset) / 1000)
-    }
-
-    private init(fraction: Double, remainingSeconds: TimeInterval) {
-        self.fraction = fraction
-        timeLeft = MediaProgressInfoBar.formatSeconds(remainingSeconds)
-    }
-}
-
-final class PlaybackPillProgressView: UIView {
-    static let trackWidth: CGFloat = 50
-    static let trackHeight: CGFloat = 8
-    let fill = UIView()
-    private lazy var fillWidth = fill.widthAnchor.constraint(equalToConstant: 0)
-
-    init(roundedFill: Bool) {
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        backgroundColor = UIColor.white.withAlphaComponent(0.5)
-        layer.cornerRadius = Self.trackHeight / 2
-        clipsToBounds = true
-        fill.translatesAutoresizingMaskIntoConstraints = false
-        fill.backgroundColor = .white
-        if roundedFill { fill.layer.cornerRadius = Self.trackHeight / 2 }
-        addSubview(fill)
-        let trackWidth = widthAnchor.constraint(equalToConstant: Self.trackWidth)
-        trackWidth.priority = .defaultHigh
-        NSLayoutConstraint.activate([
-            trackWidth,
-            heightAnchor.constraint(equalToConstant: Self.trackHeight),
-            fill.leadingAnchor.constraint(equalTo: leadingAnchor),
-            fill.topAnchor.constraint(equalTo: topAnchor),
-            fill.bottomAnchor.constraint(equalTo: bottomAnchor),
-            fillWidth
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func setProgress(_ fraction: Double?) {
-        isHidden = fraction == nil
-        fillWidth.constant = Self.trackWidth * CGFloat(fraction ?? 0)
-    }
-}
-
 // MARK: - Pill button (Play)
 
 /// 66pt-tall pill button with an SF Symbol icon + label.
