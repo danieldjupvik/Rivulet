@@ -223,8 +223,8 @@ struct SubtitleLanguageMenuTests {
     @Test
     func choosingLanguageReturnsToParentWithUpdatedSelection() throws {
         let tracks = [
-            MediaTrack(id: 1, name: "English", codec: "srt"),
-            MediaTrack(id: 2, name: "Finnish", codec: "srt"),
+            MediaTrack(id: 1, name: "Track 1", language: "English", languageCode: "eng", codec: "srt"),
+            MediaTrack(id: 2, name: "Track 2", language: "Finnish", languageCode: "fin", codec: "srt"),
         ]
         var picked: Int?
         let menu = CardTrackListView.subtitleMenu(tracks: tracks, selectedTrackId: nil, onTrackId: 1) { picked = $0 }
