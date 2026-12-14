@@ -24,7 +24,7 @@ nonisolated extension ContinueWatchingCardCompositor {
 
     /// What to build from a source image.
     enum Layer: String {
-        case card, title, titleStrong
+        case card = "roundedCard", title, titleStrong
     }
 
     private static func cacheKey(_ layer: Layer, _ url: URL, _ geometry: Geometry, _ scale: CGFloat) -> NSString {
@@ -47,7 +47,7 @@ nonisolated extension ContinueWatchingCardCompositor {
             guard let source = await ImageCacheManager.shared.image(for: url)?.cgImage else { return nil }
             rendered = await offPool {
                 let built: CGImage? = switch layer {
-                case .card: render(still: source, geometry: geometry, scale: scale)
+                case .card: renderPosterCard(still: source, geometry: geometry, scale: scale)
                 case .title: renderTitle(logo: source, geometry: geometry, scale: scale)
                 case .titleStrong: renderTitle(logo: source, geometry: geometry, scale: scale, strongShadow: true)
                 }
@@ -59,6 +59,11 @@ nonisolated extension ContinueWatchingCardCompositor {
         let image = UIImage(cgImage: rendered, scale: scale, orientation: .up)
         cache.setObject(image, forKey: key, cost: rendered.bytesPerRow * rendered.height)
         return image
+    }
+
+    static func renderPosterCard(still: CGImage, geometry: Geometry, scale: CGFloat) -> CGImage? {
+        guard let card = render(still: still, geometry: geometry, scale: scale) else { return nil }
+        return RoundedPoster.render(card, shape: .init(restingSize: geometry.card, scale: scale)).cgImage
     }
 
     /// One serial queue for Vision and drawing, Top Shelf's composites included. Run on

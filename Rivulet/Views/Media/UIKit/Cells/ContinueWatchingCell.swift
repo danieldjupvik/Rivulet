@@ -20,6 +20,8 @@ import TVUIKit
 
 @MainActor
 final class ContinueWatchingCell: UICollectionViewCell {
+    static func purgeMemory() { ContinueWatchingTitleLogoView.purgeMemory() }
+
     static let reuseID = "ContinueWatchingCell"
 
     private let card = TVPosterView()
@@ -50,7 +52,7 @@ final class ContinueWatchingCell: UICollectionViewCell {
 
         card.translatesAutoresizingMaskIntoConstraints = false
         card.image = Self.blankArtwork
-        RoundedPoster.configureImageView(card.imageView)
+        card.imageView.masksFocusEffectToContents = RoundedPoster.masksFocusEffectToContents
         let host = Self.tile.hostSize
         contentView.addSubview(card)
         let cardCenterY = card.centerYAnchor.constraint(equalTo: contentView.centerYAnchor)
@@ -234,7 +236,7 @@ final class ContinueWatchingCell: UICollectionViewCell {
         currentArtworkURL = url
         let geometry = Self.geometry, scale = traitCollection.displayScale
         if let built = ContinueWatchingCardCompositor.cached(.card, for: url, geometry: geometry, scale: scale) {
-            card.image = built
+            card.setPosterArtwork(built)
             placeholderView.isHidden = true
             return
         }
@@ -249,7 +251,7 @@ final class ContinueWatchingCell: UICollectionViewCell {
             await MainActor.run {
                 guard !Task.isCancelled, let self, self.currentArtworkURL == url else { return }
                 if let image {
-                    self.card.image = image
+                    self.card.setPosterArtwork(image)
                     self.placeholderView.isHidden = true
                 } else {
                     self.placeholderIcon.image = failureIcon
@@ -393,6 +395,7 @@ private final class ContinueWatchingTitleLogoView: UIView {
     private static let prepared: NSCache<NSString, Prepared> = {
         let cache = NSCache<NSString, Prepared>()
         cache.countLimit = 60
+        cache.totalCostLimit = 48 << 20
         return cache
     }()
     private static var preparing: [String: Task<(Prepared, keep: Bool), Never>] = [:]
@@ -438,9 +441,12 @@ private final class ContinueWatchingTitleLogoView: UIView {
         preparing[cacheKey] = task
         let (result, keep) = await task.value
         preparing[cacheKey] = nil
-        if keep { prepared.setObject(result, forKey: cacheKey as NSString) }
+        if keep { prepared.setObject(result, forKey: cacheKey as NSString,
+                                      cost: result.image.map(ImageCacheManager.byteCost) ?? 0) }
         return result
     }
+
+    static func purgeMemory() { prepared.removeAllObjects() }
 
     static func prewarm(logoURL: URL?, title: String, artworkURL: URL?, scale: CGFloat) {
         let key = key(logoURL: logoURL, title: title, artworkURL: artworkURL)
