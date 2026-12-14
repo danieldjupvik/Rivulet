@@ -6,7 +6,6 @@
 //  Sizing and placement match AVPlayer's caption rendering.
 
 import Combine
-import MediaAccessibility
 import UIKit
 
 // MARK: - CaptionOverlayView
@@ -373,10 +372,8 @@ final class CaptionOverlayView: UIView {
         replaceStylePreview(with: nil)
     }
 
-    @available(tvOS 26.4, *)
     private func layoutStylePreview(in picture: CGRect) {
-        guard let menu = stylePreviewMenu, let profile = stylePreviewProfile,
-              picture.width > 0, picture.height > 0 else { return }
+        guard let profile = stylePreviewProfile, let menu = stylePreviewMenu, !picture.isEmpty else { return }
         let size = bounds.size
         if requestedStylePreviewSize != size {
             stylePreviewTask?.cancel()
@@ -427,12 +424,7 @@ final class CaptionOverlayView: UIView {
     }
 
     private func renderStylePreview(profile: String, height: CGFloat) {
-        var appearance = style
-        MACaptionAppearanceExecuteBlockForProfileID(profile as CFString) {
-            appearance = CaptionAppearance.current()
-        }
-        appearance.box = CaptionStyle.Box.builtIn[profile] ?? .edited
-        appearance.isSystemDefault = profile == CaptionAppearance.systemDefaultProfileID
+        let appearance = CaptionAppearance.preview(profileID: profile)
         let box = CaptionBoxView(body: .text(String(localized: "Subtitles will look like this.")),
                                  style: appearance, isHDR: displayIsHDR)
         box.apply(pointSize: Metrics.pointSize(presentationHeight: height, fontScale: appearance.fontScale,
@@ -536,9 +528,7 @@ final class CaptionOverlayView: UIView {
         let rect = videoRect(in: size)
         let picture = pictureRect(in: size)
         let pointSize = baseFontSize(in: size)
-        if #available(tvOS 26.4, *), stylePreviewProfile != nil {
-            layoutStylePreview(in: picture)
-        }
+        layoutStylePreview(in: picture)
 
         // libass draws over the picture only, like the bitmap cues below.
         assView.storageSize = videoSize

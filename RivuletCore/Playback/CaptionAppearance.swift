@@ -51,10 +51,10 @@ struct CaptionStyle: Equatable, @unchecked Sendable {
 
         static let edited = Box(horizontal: 0.77, vertical: 0.1, cornerRadius: 0.23)
         static let builtIn = [
-            "MACaptionProfile-Default": Box(horizontal: 0.78, vertical: 0.26, cornerRadius: 0.26),
-            "MACaptionProfile-LargeText": Box(horizontal: 0.55, vertical: 0.09, cornerRadius: 0.15),
-            "MACaptionProfile-Classic": Box(horizontal: 0.32, vertical: 0.04, cornerRadius: 0.16),
-            "MACaptionProfile-OutlineText": Box(horizontal: 0, vertical: 0, cornerRadius: 0)
+            CaptionAppearance.systemDefaultProfileID: Box(horizontal: 0.78, vertical: 0.26, cornerRadius: 0.26),
+            CaptionAppearance.largeTextProfileID: Box(horizontal: 0.55, vertical: 0.09, cornerRadius: 0.15),
+            CaptionAppearance.classicProfileID: Box(horizontal: 0.32, vertical: 0.04, cornerRadius: 0.16),
+            CaptionAppearance.outlineTextProfileID: Box(horizontal: 0, vertical: 0, cornerRadius: 0)
         ]
     }
 
@@ -170,10 +170,15 @@ enum CaptionAppearance {
     /// Profile ID of Apple's built-in Default caption style. MediaAccessibility
     /// marks it not editable, so an edited style is a profile of its own.
     static let systemDefaultProfileID = "MACaptionProfile-Default"
+    static let largeTextProfileID = "MACaptionProfile-LargeText"
+    static let classicProfileID = "MACaptionProfile-Classic"
+    static let outlineTextProfileID = "MACaptionProfile-OutlineText"
+
+    typealias Style = (id: String, name: String)
 
     /// The system caption styles, in Settings order (built-ins first), as (id, display name).
-    static func styles() -> [(id: String, name: String)] {
-        let builtIns = ["Default", "LargeText", "Classic", "OutlineText"].map { "MACaptionProfile-\($0)" }
+    static func styles() -> [Style] {
+        let builtIns = [systemDefaultProfileID, largeTextProfileID, classicProfileID, outlineTextProfileID]
         let ids = (MACaptionAppearanceCopyProfileIDs() as? [String]) ?? []
         return ids.map { ($0, MACaptionAppearanceCopyProfileName($0 as CFString) as String) }
             .sorted {
@@ -188,11 +193,22 @@ enum CaptionAppearance {
         set { MACaptionAppearanceSetActiveProfileID(newValue as CFString) }
     }
 
+    static func current() -> CaptionStyle {
+        read(profileID: activeStyleID)
+    }
+
+    static func preview(profileID: String) -> CaptionStyle {
+        var appearance = CaptionStyle.default
+        MACaptionAppearanceExecuteBlockForProfileID(profileID as CFString) {
+            appearance = read(profileID: profileID)
+        }
+        return appearance
+    }
+
     /// Reads the current system caption style from MediaAccessibility.
-    ///
     /// Uses the `.user` domain so that user-configured overrides take effect.
     /// Each value is fetched with `.useValue` so the system value is authoritative.
-    static func current() -> CaptionStyle {
+    private static func read(profileID: String) -> CaptionStyle {
         var behavior = MACaptionAppearanceBehavior.useValue
 
         // `behavior` is an out param that every MediaAccessibility read overwrites,
@@ -210,7 +226,6 @@ enum CaptionAppearance {
         let bgOpacity = Double(MACaptionAppearanceGetBackgroundOpacity(.user, &behavior))
         let windowCG = MACaptionAppearanceCopyWindowColor(.user, &behavior).takeRetainedValue()
         let windowOpacity = Double(MACaptionAppearanceGetWindowOpacity(.user, &behavior))
-        let profileID = MACaptionAppearanceCopyActiveProfileID() as String
 
         // Font scale
         let relative = MACaptionAppearanceGetRelativeCharacterSize(.user, &behavior)

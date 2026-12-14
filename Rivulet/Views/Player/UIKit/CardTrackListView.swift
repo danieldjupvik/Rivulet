@@ -133,14 +133,12 @@ final class CardTrackListView: UIView, RailPanelMenuHandling {
                              actions: [CardActionConfig] = [], steppers: [CardStepperConfig] = [],
                              onSelect: @escaping (Int?) -> Void) -> CardTrackListView {
         let rows = [Row(title: String(localized: "Off"), subtitle: nil, trackId: nil, isSelected: selectedTrackId == nil)]
-        let menu = CardTrackListView(header: String(localized: "Subtitles"), rows: rows, actions: actions,
-                                     choices: [CardChoiceConfig.captionStyle()].compactMap { $0 },
-                                     steppers: steppers, languageTracks: onTrackId == nil ? [] : tracks,
-                                     subtitleOnTrackId: onTrackId, selectedLanguageTrackId: selectedTrackId,
-                                     preferredSubtitleLanguages: preferredLanguages,
-                                     onSelect: onSelect)
-        menu.captionOverlay = captionOverlay
-        return menu
+        return CardTrackListView(header: String(localized: "Subtitles"), rows: rows, actions: actions,
+                                 choices: [CardChoiceConfig.captionStyle()].compactMap { $0 },
+                                 steppers: steppers, languageTracks: onTrackId == nil ? [] : tracks,
+                                 subtitleOnTrackId: onTrackId, selectedLanguageTrackId: selectedTrackId,
+                                 preferredSubtitleLanguages: preferredLanguages,
+                                 captionOverlay: captionOverlay, onSelect: onSelect)
     }
 
     /// The audio menu in the TV app's order: Audio Adjustments, then Audio Track, then Delay.
@@ -169,13 +167,14 @@ final class CardTrackListView: UIView, RailPanelMenuHandling {
          toggles: [CardToggleConfig] = [], steppers: [CardStepperConfig] = [],
          trackHeader: String? = nil, languageTracks: [MediaTrack] = [], subtitleOnTrackId: Int? = nil,
          selectedLanguageTrackId: Int? = nil,
-         preferredSubtitleLanguages: [String]? = nil,
+         preferredSubtitleLanguages: [String]? = nil, captionOverlay: CaptionOverlayView? = nil,
          onSelect: @escaping (Int?) -> Void) {
         self.rows = rows
         self.languageTracks = languageTracks
         self.subtitleOnTrackId = subtitleOnTrackId
         self.selectedLanguageTrackId = selectedLanguageTrackId
         self.preferredSubtitleLanguages = preferredSubtitleLanguages
+        self.captionOverlay = captionOverlay
         self.trackHeader = trackHeader
         self.actions = actions
         self.choices = choices
@@ -530,19 +529,24 @@ final class CardTrackListView: UIView, RailPanelMenuHandling {
             }
             addRowButton(button)
         }
-        if #available(tvOS 26.4, *), isCaptionStyleOpen,
-           AccessibilitySettings.canOpenSettings(for: .captionStyles) {
-            stack.addArrangedSubview(MenuSeparatorView())
-            let action = CardTrackRowButton(
-                row: Row(title: String(localized: "Manage Styles"), subtitle: nil, trackId: nil, isSelected: false),
-                trailingSymbol: "gear"
-            )
-            action.onTap = { [weak self] in
-                (self?.superview as? PlayerRailPanelView)?.dismissPanel()
-                Task { try? await AccessibilitySettings.openSettings(for: .captionStyles) }
+        guard #available(tvOS 26.4, *), isCaptionStyleOpen,
+              AccessibilitySettings.canOpenSettings(for: .captionStyles) else { return }
+        stack.addArrangedSubview(MenuSeparatorView())
+        let action = CardTrackRowButton(
+            row: Row(title: String(localized: "Manage Styles"), subtitle: nil, trackId: nil, isSelected: false),
+            trailingSymbol: "gear"
+        )
+        action.onTap = { [weak self] in
+            (self?.superview as? PlayerRailPanelView)?.dismissPanel()
+            Task {
+                do {
+                    try await AccessibilitySettings.openSettings(for: .captionStyles)
+                } catch {
+                    DiagLog.error(.playback, "Failed to open caption styles: \(DiagLog.describe(error))")
+                }
             }
-            addRowButton(action)
         }
+        addRowButton(action)
     }
 
     /// Swaps between the menu and a choice's options; focus lands on the
@@ -741,13 +745,15 @@ struct CardChoiceConfig {
 
 extension CardChoiceConfig {
     /// AVKit's Style row: the system caption styles, applied system-wide as Settings does.
-    static func captionStyle() -> CardChoiceConfig? {
-        var styles = CaptionAppearance.styles()
+    static func captionStyle(available: [CaptionAppearance.Style] = CaptionAppearance.styles()) -> CardChoiceConfig? {
+        let styles: [CaptionAppearance.Style]
         if #available(tvOS 26.4, *) {
-            let presets = ["Default", "Classic", "LargeText", "OutlineText"].map { "MACaptionProfile-\($0)" }
-            let custom = styles.filter { !presets.contains($0.id) }
-            let builtIns = presets.compactMap { id in styles.first { $0.id == id } }
-            styles = custom + builtIns
+            let menuOrder = [CaptionAppearance.systemDefaultProfileID, CaptionAppearance.classicProfileID,
+                             CaptionAppearance.largeTextProfileID, CaptionAppearance.outlineTextProfileID]
+            let custom = available.filter { !menuOrder.contains($0.id) }
+            styles = custom + menuOrder.compactMap { id in available.first { $0.id == id } }
+        } else {
+            styles = available
         }
         guard styles.count > 1 else { return nil }
         return CardChoiceConfig(
@@ -755,7 +761,7 @@ extension CardChoiceConfig {
             options: styles.map(\.name),
             selected: { styles.firstIndex { $0.id == CaptionAppearance.activeStyleID } ?? -1 },
             onSelect: { CaptionAppearance.activeStyleID = styles[$0].id },
-            captionProfileID: { index in styles.indices.contains(index) ? styles[index].id : nil })
+            captionProfileID: { styles[safe: $0]?.id })
     }
 }
 
@@ -1027,6 +1033,7 @@ final class CardTrackRowButton: UIControl {
             UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .bold))
         }
         trailingImageView.isHidden = symbol == nil
+        trailingImageView.setContentCompressionResistancePriority(.required, for: .horizontal)
         trailingImageView.tintColor = M.secondaryColor
         content.addSubview(trailingImageView)
         trailingImageView.translatesAutoresizingMaskIntoConstraints = false
@@ -1045,7 +1052,7 @@ final class CardTrackRowButton: UIControl {
 
             titleLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: M.titleX),
             titleLabel.trailingAnchor.constraint(
-                lessThanOrEqualTo: trailingSymbol == nil ? content.trailingAnchor : trailingImageView.leadingAnchor,
+                lessThanOrEqualTo: symbol == nil ? content.trailingAnchor : trailingImageView.leadingAnchor,
                 constant: -M.checkColumnX
             ),
             subtitleLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
