@@ -15,9 +15,11 @@ struct PreviewEntrySnapshot {
     var cornerRadius: CGFloat = 16
 
     /// Snapshot of a tile's artwork (the whole cell when it declares none),
-    /// framed in window space. `afterScreenUpdates` for a tile un-hidden just now.
+    /// framed in window space. `freshlyShown` for a tile un-hidden this same turn: the
+    /// render server still has it hidden, so it is drawn from the layer tree instead, as
+    /// waiting for a screen update hung the main thread for seconds (RIVULET-86).
     static func capture(
-        _ cell: UICollectionViewCell, itemIndex: Int, in window: UIWindow, afterScreenUpdates: Bool,
+        _ cell: UICollectionViewCell, itemIndex: Int, in window: UIWindow, freshlyShown: Bool,
         sourceRowIndex: Int? = nil
     ) -> PreviewEntrySnapshot? {
         let tile = cell as? PreviewSourceTile
@@ -25,7 +27,7 @@ struct PreviewEntrySnapshot {
         if let tile, !tile.previewArtworkLoaded || tile.isPreviewArtworkLiftAnimating { return nil }
         let art = tile?.previewArtworkView ?? cell
         let bounds = tile?.previewArtworkBounds ?? art.bounds
-        let presentation = afterScreenUpdates ? nil : tile?.previewArtworkPresentationLayer
+        let presentation = freshlyShown ? nil : tile?.previewArtworkPresentationLayer
         func artworkRect(in view: UIView) -> CGRect {
             if let presentation, let destination = view.layer.presentation() {
                 return presentation.convert(bounds, to: destination)
@@ -42,9 +44,12 @@ struct PreviewEntrySnapshot {
             source = parent
             crop = artworkRect(in: parent)
         }
-        guard let snapshot = source.resizableSnapshotView(from: crop,
-                                                          afterScreenUpdates: afterScreenUpdates,
-                                                          withCapInsets: .zero) else { return nil }
+        guard let snapshot = freshlyShown
+            ? UIImageView(image: UIGraphicsImageRenderer(
+                bounds: crop, format: UIGraphicsImageRendererFormat(for: source.traitCollection))
+                .image { source.layer.render(in: $0.cgContext) })
+            : source.resizableSnapshotView(from: crop, afterScreenUpdates: false, withCapInsets: .zero)
+        else { return nil }
         return PreviewEntrySnapshot(
             itemIndex: itemIndex, sourceRowIndex: sourceRowIndex, sourceFrame: frame, snapshotView: snapshot,
             cornerRadius: tile?.previewCornerRadius ?? 16)

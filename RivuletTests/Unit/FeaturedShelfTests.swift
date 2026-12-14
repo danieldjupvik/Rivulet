@@ -1001,13 +1001,13 @@ struct FeaturedShelfTests {
         artwork[0].image = loaded
         artwork[2].image = loaded
         let indexMap = [1: 0, 2: 1]
-        let entry = row.visibleEntrySnapshots(itemIndexMap: indexMap, afterScreenUpdates: true)
+        let entry = row.visibleEntrySnapshots(itemIndexMap: indexMap, freshlyShown: true)
         #expect(entry.map(\.itemIndex) == [1])
         #expect(entry.compactMap(\.sourceRowIndex) == [2])
 
         artwork[1].image = loaded
         artwork[2].image = placeholder
-        let exit = row.visibleEntrySnapshots(itemIndexMap: indexMap, afterScreenUpdates: true)
+        let exit = row.visibleEntrySnapshots(itemIndexMap: indexMap, freshlyShown: true)
         #expect(exit.map(\.itemIndex) == [0])
         row.previewHiding = .items(Set(exit.compactMap(\.sourceRowIndex)))
         #expect(cells.map(\.contentView.isHidden) == [false, true, false])
@@ -1168,11 +1168,11 @@ struct FeaturedShelfTests {
         try await move(to: first)
         let sourceWindow = try #require(first.window)
         #expect(first.isPreviewArtworkLiftAnimating)
-        func capture(afterUpdates: Bool = false) -> PreviewEntrySnapshot? {
-            PreviewEntrySnapshot.capture(first, itemIndex: 0, in: sourceWindow, afterScreenUpdates: afterUpdates)
+        func capture(freshlyShown: Bool = false) -> PreviewEntrySnapshot? {
+            PreviewEntrySnapshot.capture(first, itemIndex: 0, in: sourceWindow, freshlyShown: freshlyShown)
         }
         #expect(capture() == nil)
-        #expect(capture(afterUpdates: true) == nil)
+        #expect(capture(freshlyShown: true) == nil)
         _ = frames()
         let metadataAtFocusUpdate = metadata.frame
         let indicatorAtFocusUpdate = indicator.frame
