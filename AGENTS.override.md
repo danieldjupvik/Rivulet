@@ -9,7 +9,7 @@ Codex loads this file instead of the root AGENTS.md. Before working, also read t
 ## Starting a task
 
 1. Read CLAUDE.md and inspect Git status, the current branch, remotes, worktrees, and stashes before changing anything.
-2. Identify the requested task and whether it targets the fork or upstream. Choose its branch and base accordingly; do not start unrelated work from the audit notes below.
+2. Before writing code for a new change on any branch, ask Daniel “Do you want to contribute this upstream or keep it Lab-only?” Wait for his answer unless he has already stated the intent for this change. A fork branch name alone does not settle that question. Carry the answer forward through follow-up fixes and PR preparation, and choose the branch and base accordingly. Do not start unrelated work from the audit notes below.
 3. For syncs, PR updates, or cleanup, verify current remote branch tips, PR status, and merged history. Local tracking refs and dated notes may be stale. Check for maintainer commits before updating a contribution branch; never overwrite them.
 
 ## Apple documentation
@@ -45,6 +45,14 @@ For Apple platforms, frameworks, and SDKs, prefer Xcode MCP’s `DocumentationSe
 - Prefer the visible checkout. Preserve unrelated changes and stashes; do not treat old experiments as disposable without checking.
 - For new UI text, add English source strings to the String Catalog. Include Norwegian translations once the project supports Norwegian. Add support for Norwegian and translate other languages in separate localization changes.
 - Validate code changes with builds and relevant tests. Textually clean merges do not prove behavior or signing works. Physical-device verification matters for tvOS focus and remote gestures.
+
+### When to merge a feature into Lab
+
+For features intended for upstream, develop and test in the fork, then submit from a clean branch based on upstream main. By default, keep the fork PR open and unmerged while upstream reviews the contribution. Features intended only for Lab can go straight through the normal fork PR process.
+
+- **Accepted.** Sync upstream into Lab and verify the merged behavior, including any maintainer edits. Close the fork PR once the sync covers the intended feature. Keep any differences Daniel still wants in a focused fork PR.
+- **Declined.** If the feature falls outside upstream’s product direction, Daniel can keep it as a Lab-only feature through the original fork PR. Address any technical concerns before merging.
+- **Still waiting.** If Daniel wants to use the feature sooner, he can approve merging the fork PR first. Keep the contribution separate and reconcile any differences during a later sync.
 
 ## Preparing upstream contributions
 
