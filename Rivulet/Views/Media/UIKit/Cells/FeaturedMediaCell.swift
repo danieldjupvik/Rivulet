@@ -5,7 +5,7 @@ import UIKit
 
 final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
     static let reuseID = "FeaturedMediaCell"
-    private static let cornerRadius: CGFloat = 20
+    private static let cornerRadius = RoundedPoster.cornerRadius
     private static let footerColor = UIColor(white: FeaturedFade.neutralWhite, alpha: 1)
     private static let fadeAlphas = FeaturedFade.stops.map { $0.opacity }
     private static let neutralFadeColors = fadeAlphas.map { footerColor.withAlphaComponent($0).cgColor }
@@ -27,6 +27,17 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
         $0.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
     }
 
+    private static let roundedPlaceholder = RoundedPoster.render(
+        placeholder.cgImage!, shape: .init(tile: MediaRowMetrics.featured, scale: 1), fade: gradient(for: nil))
+    private static let roundedImages: NSCache<UIImage, UIImage> = {
+        let cache = NSCache<UIImage, UIImage>()
+        cache.totalCostLimit = 32 << 20
+        return cache
+    }()
+
+    private let maskArtwork: Bool
+    private let placeholderImage: UIImage
+    private var sourceImage: UIImage?
     private let artworkView = UIImageView()
     private let fade = GradientView(.axial, from: CGPoint(x: 0.5, y: 0), to: CGPoint(x: 0.5, y: 1),
                                     alphas: fadeAlphas, locations: FeaturedFade.stops.map { NSNumber(value: Double($0.location)) })
@@ -45,16 +56,24 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
     private var logoTask: Task<Void, Never>?
     private var nativeFocusTransition: UUID?
 
-    override init(frame: CGRect) {
+    override convenience init(frame: CGRect) {
+        self.init(frame: frame, maskArtwork: RoundedPoster.masksFocusEffectToContents)
+    }
+
+    init(frame: CGRect, maskArtwork: Bool) {
+        self.maskArtwork = maskArtwork
+        placeholderImage = maskArtwork ? Self.roundedPlaceholder : Self.placeholder
         super.init(frame: frame)
         clipsToBounds = false
         contentView.clipsToBounds = false
         isAccessibilityElement = true
         accessibilityTraits = .button
 
-        artworkView.image = Self.placeholder
+        artworkView.image = placeholderImage
         artworkView.contentMode = .scaleAspectFill
         artworkView.adjustsImageWhenAncestorFocused = true
+        artworkView.masksFocusEffectToContents = maskArtwork
+        fade.isHidden = maskArtwork
         artworkView.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(artworkView)
 
@@ -161,7 +180,8 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
         artworkTask?.cancel()
         logoTask?.cancel()
         nativeFocusTransition = nil
-        artworkView.image = Self.placeholder
+        artworkView.image = placeholderImage
+        sourceImage = nil
         displayedArtworkURL = nil
         setLogo(nil)
         setFooterColor(nil)
@@ -240,7 +260,7 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
         return artworkView.layer.presentation()
     }
     var previewCornerRadius: CGFloat { Self.cornerRadius }
-    var previewArtworkLoaded: Bool { artworkView.image != nil && artworkView.image !== Self.placeholder }
+    var previewArtworkLoaded: Bool { artworkView.image != nil && artworkView.image !== placeholderImage }
 
     private func loadArtwork(_ artwork: MediaArtwork, cache: ImageCacheManager) {
         var requests: [FeaturedArtwork] = []
@@ -250,25 +270,21 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
             let url = request.url
             let quality = request.quality
             if let image = cache.cachedImage(for: url, quality: quality)
-                ?? (url == displayedArtworkURL ? artworkView.image : nil)
+                ?? (url == displayedArtworkURL ? sourceImage : nil)
                 ?? (quality == .featured ? cache.cachedImage(for: url) : nil) {
                 cached = (request, image)
                 break
             }
         }
         displayedArtworkURL = cached?.request.url
-        let image = cached?.image ?? Self.placeholder
-        let changed = artworkView.image !== image
-        if changed { artworkView.image = image }
-        let tint = cached.flatMap { ArtworkTint.cached(for: $0.image) }
-        if changed || tint != nil { setFooterColor(tint) }
+        let needsPreparation = displayCachedArtwork(cached?.image)
         let pending = requests[...]
         guard !pending.isEmpty else { return }
         artworkTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
             await withDiscardingTaskGroup { group in
-                if tint == nil, let cached {
-                    group.addTask { [weak self] in await self?.updateFooterTint(for: cached.image) }
+                if needsPreparation, let cached {
+                    group.addTask { [weak self] in await self?.prepareArtwork(for: cached.image) }
                 }
                 await FeaturedArtwork.load(pending, showingCached: cached != nil, fetch: {
                     await cache.image(for: $0.url, quality: $0.quality)
@@ -280,19 +296,49 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
     }
 
     private func showArtwork(_ image: UIImage, from url: URL) async {
-        guard !Task.isCancelled else { return }
-        guard displayedArtworkURL != url || artworkView.image !== image else { return }
+        guard !Task.isCancelled, displayedArtworkURL != url || sourceImage !== image else { return }
         displayedArtworkURL = url
-        artworkView.image = image
-        let cachedTint = ArtworkTint.cached(for: image)
-        setFooterColor(cachedTint)
-        if cachedTint == nil { await updateFooterTint(for: image) }
+        if displayCachedArtwork(image, keepFallback: true) { await prepareArtwork(for: image) }
     }
 
-    private func updateFooterTint(for image: UIImage) async {
+    /// Returns whether this source still needs tint sampling or rendering.
+    private func displayCachedArtwork(_ image: UIImage?, keepFallback: Bool = false) -> Bool {
+        let changed = sourceImage !== image
+        sourceImage = image
+        if maskArtwork {
+            if let image, let rendered = Self.roundedImages.object(forKey: image),
+               rendered.scale == traitCollection.displayScale {
+                artworkView.image = rendered
+                return false
+            }
+            if changed && !keepFallback { artworkView.image = placeholderImage }
+            return image != nil
+        }
+        if changed { artworkView.image = image ?? placeholderImage }
+        let tint = image.flatMap { ArtworkTint.cached(for: $0) }
+        if changed || tint != nil { setFooterColor(tint) }
+        return image != nil && tint == nil
+    }
+
+    private func prepareArtwork(for image: UIImage) async {
         let color = await ArtworkTint.color(for: image)
-        guard !Task.isCancelled, artworkView.image === image else { return }
-        setFooterColor(color)
+        guard !Task.isCancelled, sourceImage === image else { return }
+        guard maskArtwork, let source = image.cgImage else {
+            setFooterColor(color)
+            return
+        }
+        // The older focus effect lifts the overlay beyond the image. Clip the fade and artwork together.
+        let shape = RoundedPoster.Shape(tile: MediaRowMetrics.featured, scale: traitCollection.displayScale)
+        let rendered = await Self.render(source, shape: shape, fade: Self.gradient(for: color))
+        guard !Task.isCancelled, sourceImage === image else { return }
+        let cost = ImageCacheManager.byteCost(image) + ImageCacheManager.byteCost(rendered)
+        Self.roundedImages.setObject(rendered, forKey: image, cost: cost)
+        artworkView.image = rendered
+    }
+
+    @concurrent
+    private nonisolated static func render(_ source: CGImage, shape: RoundedPoster.Shape, fade: CGGradient?) async -> UIImage {
+        RoundedPoster.render(source, shape: shape, fade: fade)
     }
 
     private func loadLogo(_ url: URL?, cache: ImageCacheManager) {
@@ -320,21 +366,26 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
     private func setFooterColor(_ tint: UIColor?) {
         guard tint != artworkTint else { return }
         artworkTint = tint
-        var red: CGFloat = 0
-        var green: CGFloat = 0
-        var blue: CGFloat = 0
-        let colors: [CGColor]
-        if tint?.getRed(&red, green: &green, blue: &blue, alpha: nil) == true {
-            let rgb = FeaturedFade.tint(SIMD3(Double(red), Double(green), Double(blue)))
-            let color = UIColor(red: rgb.x, green: rgb.y, blue: rgb.z, alpha: 1)
-            colors = Self.fadeAlphas.map { color.withAlphaComponent($0).cgColor }
-        } else {
-            colors = Self.neutralFadeColors
-        }
+        let colors = Self.fadeColors(for: tint)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         fade.gradientLayer.colors = colors
         CATransaction.commit()
+    }
+
+    private static func gradient(for tint: UIColor?) -> CGGradient? {
+        CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: fadeColors(for: tint) as CFArray,
+                   locations: FeaturedFade.stops.map { $0.location })
+    }
+
+    private static func fadeColors(for tint: UIColor?) -> [CGColor] {
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
+        guard tint?.getRed(&red, green: &green, blue: &blue, alpha: nil) == true else { return neutralFadeColors }
+        let rgb = FeaturedFade.tint(SIMD3(Double(red), Double(green), Double(blue)))
+        let color = UIColor(red: rgb.x, green: rgb.y, blue: rgb.z, alpha: 1)
+        return fadeAlphas.map { color.withAlphaComponent($0).cgColor }
     }
 }
 

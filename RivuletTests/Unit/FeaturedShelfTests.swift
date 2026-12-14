@@ -711,6 +711,59 @@ struct FeaturedShelfTests {
         await task.value
     }
 
+    @Test
+    func maskedArtworkSurvivesLateSquareReplacementAndReuse() async throws {
+        let key = "delayed-\(UUID().uuidString)"
+        var metadata = PlexMetadata(ratingKey: key, type: "movie", title: "North Point")
+        metadata.Image = [PlexImage(type: "backgroundSquare", url: "/library/metadata/\(key)/squareArt")]
+        metadata.art = "/library/metadata/\(key)/art"
+        let item = mediaItem(metadata)
+        let square = try #require(item.artwork.square)
+        let directory = try makeCacheDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = FeaturedArtworkProtocol.makeSession()
+        defer { session.invalidateAndCancel() }
+        let cache = ImageCacheManager(cacheDirectory: directory, session: session)
+        let cell = FeaturedMediaCell(frame: CGRect(origin: .zero, size: MediaRowMetrics.featured.frame), maskArtwork: true)
+        defer { cell.prepareForReuse() }
+        let view = try #require(cell.previewArtworkView as? UIImageView)
+        let placeholder = try #require(view.image)
+        #expect(view.masksFocusEffectToContents)
+        #expect(view.overlayContentView.subviews.compactMap { $0 as? GradientView }.first?.isHidden == true)
+
+        cell.configure(item: item, imageCache: cache)
+        try await waitForPlayerCondition(timeout: .seconds(5)) { cell.previewArtworkLoaded }
+        let fallback = try #require(view.image)
+        try #require(FeaturedArtworkProtocol.finishDelayedSquare(at: ImageQuality.featuredSquare.requestURL(for: square)))
+        try await waitForPlayerCondition(timeout: .seconds(5)) { cell.previewArtworkLoaded && view.image !== fallback }
+        let preferred = try #require(view.image)
+        let original = try #require(cache.cachedImage(for: square, quality: .featuredSquare))
+        #expect(preferred !== original)
+        for image in [placeholder, fallback, preferred] {
+            let bitmap = try #require(image.cgImage)
+            let width = bitmap.width
+            let height = bitmap.height
+            let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                                  bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(bitmap, in: CGRect(x: 0, y: 0, width: width, height: height))
+            let bytes = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+            for corner in [0, width - 1, width * (height - 1), width * height - 1] {
+                #expect(bytes[corner * 4 + 3] == 0)
+            }
+            let top = width / 2 * 4
+            let bottom = top + (height - 1) * width * 4
+            #expect(bytes[top + 3] == 255)
+            #expect(bytes[bottom + 3] == 255)
+            #expect(bytes[bottom] < bytes[top])
+        }
+        cell.prepareForReuse()
+        #expect(view.image === placeholder)
+        #expect(!cell.previewArtworkLoaded)
+        cell.configure(item: item, imageCache: cache)
+        #expect(view.image === preferred)
+    }
+
     @Test(arguments: [true, false], [true, false])
     func fallsBackWhenPreferredArtworkIsUnavailable(hasBackdrop: Bool, delayedSquare: Bool) async throws {
         let key = delayedSquare ? "delayed-\(UUID().uuidString)" : "7"
