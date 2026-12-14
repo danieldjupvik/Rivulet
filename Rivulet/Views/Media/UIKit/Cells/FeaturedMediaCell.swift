@@ -37,7 +37,6 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
 
     private let maskArtwork: Bool
     private let placeholderImage: UIImage
-    private var sourceImage: UIImage?
     private let artworkView = UIImageView()
     private let fade = GradientView(.axial, from: CGPoint(x: 0.5, y: 0), to: CGPoint(x: 0.5, y: 1),
                                     alphas: fadeAlphas, locations: FeaturedFade.stops.map { NSNumber(value: Double($0.location)) })
@@ -51,7 +50,10 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
     private lazy var logoWidth = logoView.widthAnchor.constraint(equalToConstant: 0)
     private lazy var logoHeight = logoView.heightAnchor.constraint(equalToConstant: 0)
     private var artworkTint: UIColor?
-    private var displayedArtworkURL: URL?
+    private typealias ArtworkSource = (url: URL, image: UIImage)
+    private var artworkSource: ArtworkSource?
+    private var renderedArtworkURL: URL?
+    private var artworkItemID: MediaItemRef?
     private var artworkTask: Task<Void, Never>?
     private var logoTask: Task<Void, Never>?
     private var nativeFocusTransition: UUID?
@@ -170,7 +172,7 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
             announcement.append(String(localized: "Watched"))
         }
         accessibilityValue = announcement.joined(separator: ", ")
-        loadArtwork(item.artwork, cache: imageCache)
+        loadArtwork(item, cache: imageCache)
         loadLogo(item.artwork.logo, cache: imageCache)
         UIView.performWithoutAnimation { applyFocus(isFocused) }
     }
@@ -181,8 +183,9 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
         logoTask?.cancel()
         nativeFocusTransition = nil
         artworkView.image = placeholderImage
-        sourceImage = nil
-        displayedArtworkURL = nil
+        artworkSource = nil
+        renderedArtworkURL = nil
+        artworkItemID = nil
         setLogo(nil)
         setFooterColor(nil)
         progressInfoBar.reset()
@@ -268,23 +271,27 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
     var previewCornerRadius: CGFloat { Self.cornerRadius }
     var previewArtworkLoaded: Bool { artworkView.image != nil && artworkView.image !== placeholderImage }
 
-    private func loadArtwork(_ artwork: MediaArtwork, cache: ImageCacheManager) {
-        var requests: [FeaturedArtwork] = []
-        var cached: (request: FeaturedArtwork, image: UIImage)?
-        for request in FeaturedArtwork.candidates(artwork) {
-            requests.append(request)
+    private func loadArtwork(_ item: MediaItem, cache: ImageCacheManager) {
+        let candidates = FeaturedArtwork.candidates(item.artwork)
+        if maskArtwork, artworkItemID != item.id || !candidates.contains(where: { $0.url == renderedArtworkURL }) {
+            artworkView.image = placeholderImage
+            renderedArtworkURL = nil
+        }
+        artworkItemID = item.id
+        var pending = candidates[...]
+        var cached: ArtworkSource?
+        for (index, request) in candidates.enumerated() {
             let url = request.url
             let quality = request.quality
             if let image = cache.cachedImage(for: url, quality: quality)
-                ?? (url == displayedArtworkURL ? sourceImage : nil)
+                ?? (url == artworkSource?.url ? artworkSource?.image : nil)
                 ?? (quality == .featured ? cache.cachedImage(for: url) : nil) {
-                cached = (request, image)
+                cached = (url, image)
+                pending = candidates[...index]
                 break
             }
         }
-        displayedArtworkURL = cached?.request.url
-        let needsPreparation = displayCachedArtwork(cached?.image)
-        let pending = requests[...]
+        let needsPreparation = displayCachedArtwork(cached)
         guard !pending.isEmpty else { return }
         artworkTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
@@ -302,22 +309,22 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
     }
 
     private func showArtwork(_ image: UIImage, from url: URL) async {
-        guard !Task.isCancelled, displayedArtworkURL != url || sourceImage !== image else { return }
-        displayedArtworkURL = url
-        if displayCachedArtwork(image, keepFallback: true) { await prepareArtwork(for: image) }
+        guard !Task.isCancelled, artworkSource?.url != url || artworkSource?.image !== image else { return }
+        if displayCachedArtwork((url, image)) { await prepareArtwork(for: image) }
     }
 
     /// Returns whether this source still needs tint sampling or rendering.
-    private func displayCachedArtwork(_ image: UIImage?, keepFallback: Bool = false) -> Bool {
-        let changed = sourceImage !== image
-        sourceImage = image
+    private func displayCachedArtwork(_ source: ArtworkSource?) -> Bool {
+        let image = source?.image
+        let changed = artworkSource?.image !== image
+        artworkSource = source
         if maskArtwork {
             if let image, let rendered = Self.roundedImages.object(forKey: image),
                rendered.scale == traitCollection.displayScale {
+                renderedArtworkURL = artworkSource?.url
                 artworkView.image = rendered
                 return false
             }
-            if changed && !keepFallback { artworkView.image = placeholderImage }
             return image != nil
         }
         if changed { artworkView.image = image ?? placeholderImage }
@@ -328,7 +335,7 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
 
     private func prepareArtwork(for image: UIImage) async {
         let color = await ArtworkTint.color(for: image)
-        guard !Task.isCancelled, sourceImage === image else { return }
+        guard !Task.isCancelled, artworkSource?.image === image else { return }
         guard maskArtwork, let source = image.cgImage else {
             setFooterColor(color)
             return
@@ -336,9 +343,10 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
         // The older focus effect lifts the overlay beyond the image. Clip the fade and artwork together.
         let shape = RoundedPoster.Shape(tile: MediaRowMetrics.featured, scale: traitCollection.displayScale)
         let rendered = await Self.render(source, shape: shape, fade: Self.gradient(for: color))
-        guard !Task.isCancelled, sourceImage === image else { return }
+        guard !Task.isCancelled, artworkSource?.image === image else { return }
         let cost = ImageCacheManager.byteCost(image) + ImageCacheManager.byteCost(rendered)
         Self.roundedImages.setObject(rendered, forKey: image, cost: cost)
+        renderedArtworkURL = artworkSource?.url
         artworkView.image = rendered
     }
 

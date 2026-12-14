@@ -63,6 +63,7 @@ struct ImageCacheEntry: Codable {
     let cachedAt: Date
     var lastAccessedAt: Date
     let fileSize: Int64
+    var retryWriteAfter: Date?
 }
 
 /// Actor-based image cache with disk persistence, LRU eviction, and SSL support
@@ -205,11 +206,8 @@ actor ImageCacheManager: NSObject {
             return await loadImage(for: url, quality: quality, forceRefresh: forceRefresh)
         }
         if let image = await loadImage(for: sized, quality: quality, forceRefresh: forceRefresh) { return image }
-        // The server would not size it: use the file itself, and stop asking for this one.
-        guard sized != url, !Task.isCancelled,
-              let image = await loadImage(for: url, quality: quality, forceRefresh: forceRefresh) else { return nil }
-        markMissing(sized)
-        return image
+        guard sized != url, !Task.isCancelled else { return nil }
+        return await loadImage(for: url, quality: quality, forceRefresh: forceRefresh)
     }
 
     private func loadImage(for url: URL, quality: ImageQuality, forceRefresh: Bool) async -> UIImage? {
@@ -218,32 +216,39 @@ actor ImageCacheManager: NSObject {
 
         // 1. Memory cache (already decoded at this quality)
         if !forceRefresh, let cached = memoryCache.object(forKey: memKey) {
-            updateAccessTime(for: diskKey)
-            scheduleStaleRefresh(url: url, key: diskKey)
+            recordHit(url: url, key: diskKey)
             return cached
         }
 
         // 2. Disk cache — decode the stored original bytes to the requested size
         if !forceRefresh, let cacheDir = cacheDirectory {
+            loadMetadataIfNeeded()
+            let cachedAt = cacheMetadata[diskKey]?.cachedAt
             let decoded = await Task.detached(priority: .userInitiated) { [cacheDir] in
                 await self.loadFromDisk(cacheDir: cacheDir, key: diskKey, quality: quality)
             }.value
 
             if let decoded {
+                // A refresh may have replaced the file during decoding.
+                guard cacheMetadata[diskKey]?.cachedAt == cachedAt else {
+                    return memoryCache.object(forKey: memKey) ?? decoded
+                }
                 memoryCache.setObject(decoded, forKey: memKey, cost: Self.byteCost(decoded))
-                updateAccessTime(for: diskKey)
-                scheduleStaleRefresh(url: url, key: diskKey)
+                recordHit(url: url, key: diskKey)
                 return decoded
             }
         }
 
         // 3. Download original bytes (coalesced), then decode to the requested size
         guard let data = await fetchOriginalData(url: url, key: diskKey) else { return nil }
+        let downloadedAt = cacheMetadata[diskKey]?.cachedAt
         guard let decoded = await decodeDownsampled(data: data, quality: quality) else {
             // These bytes won't decode on a later try, so don't fetch them again for every cell.
             markMissing(url)
             return nil
         }
+        guard cacheMetadata[diskKey]?.cachedAt == downloadedAt,
+              cacheMetadata[diskKey]?.retryWriteAfter == nil else { return decoded }
         if forceRefresh {
             for tier in ImageQuality.allCases where tier == .thumb || tier.isFeaturedArtwork {
                 memoryCache.removeObject(forKey: memoryKey(diskKey: diskKey, quality: tier))
@@ -353,34 +358,22 @@ actor ImageCacheManager: NSObject {
 
     // MARK: - Private Implementation
 
-    private func scheduleStaleRefresh(url: URL, key: String) {
-        Task.detached(priority: .low) { [weak self] in
-            await self?.refreshIfStale(url: url, key: key)
+    private func recordHit(url: URL, key: String) {
+        let now = Date()
+        cacheMetadata[key]?.lastAccessedAt = now
+        guard let entry = cacheMetadata[key], now.timeIntervalSince(entry.cachedAt) > defaultTTL else { return }
+        Task(priority: .low) { [weak self] in
+            await self?.refreshIfStale(url: url)
         }
     }
 
-    private func updateAccessTime(for key: String) {
-        if var entry = cacheMetadata[key] {
-            entry.lastAccessedAt = Date()
-            cacheMetadata[key] = entry
-            // Don't save immediately to avoid excessive I/O, will be saved on next write
-        }
-    }
-
-    private func refreshIfStale(url: URL, key: String) async {
-        await ensureMetadataLoaded()
-        guard let entry = cacheMetadata[key] else { return }
-        let age = Date().timeIntervalSince(entry.cachedAt)
-
-        // Refresh if older than TTL
-        if age > defaultTTL {
-            if await fetchOriginalData(url: url, key: key) != nil {
-                // Drop decoded tiers so the next read re-decodes the fresh bytes.
-                for quality in ImageQuality.allCases {
-                    memoryCache.removeObject(forKey: memoryKey(diskKey: key, quality: quality))
-                }
-            }
-        }
+    func refreshIfStale(url: URL) async {
+        loadMetadataIfNeeded()
+        let key = cacheKey(for: url)
+        let now = Date()
+        guard let entry = cacheMetadata[key], now.timeIntervalSince(entry.cachedAt) > defaultTTL,
+              now >= (entry.retryWriteAfter ?? .distantPast) else { return }
+        _ = await fetchOriginalData(url: url, key: key)
     }
 
     /// Download the original image bytes, validate, persist to disk, and return them.
@@ -396,10 +389,6 @@ actor ImageCacheManager: NSObject {
         let id = UUID()
         let task = Task<Data?, Never> { [weak self] in
             guard let self = self else { return nil }
-
-            defer {
-                Task { await self.removeActiveDownload(for: url, id: id) }
-            }
 
             // Bounded retry: Plex's image/transcode endpoints transiently 5xx, time
             // out, or return incomplete bytes under load. Retry those a couple of times
@@ -458,11 +447,13 @@ actor ImageCacheManager: NSObject {
     }
 
     private func wait(for download: Download, url: URL) async -> Data? {
-        await withTaskCancellationHandler {
+        let data = await withTaskCancellationHandler {
             await download.task.value
         } onCancel: {
             Task { await self.dropWaiter(for: url, id: download.id) }
         }
+        if activeDownloads[url]?.id == download.id { activeDownloads[url] = nil }
+        return data
     }
 
     private func dropWaiter(for url: URL, id: UUID) {
@@ -480,8 +471,10 @@ actor ImageCacheManager: NSObject {
         missingURLs.insert(url)
     }
 
-    private func removeActiveDownload(for url: URL, id: UUID) {
-        if activeDownloads[url]?.id == id { activeDownloads[url] = nil }
+    private func removeDecodedImages(for key: String) {
+        for quality in ImageQuality.allCases {
+            memoryCache.removeObject(forKey: memoryKey(diskKey: key, quality: quality))
+        }
     }
 
     // MARK: - Disk Operations
@@ -495,7 +488,10 @@ actor ImageCacheManager: NSObject {
             try data.write(to: fileURL, options: .atomic)
             diskBytes? += Int64(data.count) - (cacheMetadata[key]?.fileSize ?? 0)
 
-            // Update metadata
+            if let previous = cacheMetadata[key], Date().timeIntervalSince(previous.cachedAt) > defaultTTL {
+                removeDecodedImages(for: key)
+            }
+
             let entry = ImageCacheEntry(
                 url: nil,
                 cachedAt: Date(),
@@ -506,6 +502,7 @@ actor ImageCacheManager: NSObject {
             scheduleMetadataSave()
             evictIfNeeded()
         } catch {
+            cacheMetadata[key]?.retryWriteAfter = Date().addingTimeInterval(60)
             print("💾 ImageCacheManager: Failed to save image to disk: \(error.localizedDescription)")
         }
     }
@@ -533,10 +530,7 @@ actor ImageCacheManager: NSObject {
                 freedSpace += entry.fileSize
                 diskBytes? -= entry.fileSize
                 cacheMetadata.removeValue(forKey: key)
-                // Drop any decoded tiers for this key
-                for quality in ImageQuality.allCases {
-                    memoryCache.removeObject(forKey: memoryKey(diskKey: key, quality: quality))
-                }
+                removeDecodedImages(for: key)
             } catch {
                 // File might already be gone
             }
@@ -564,10 +558,6 @@ actor ImageCacheManager: NSObject {
     }
 
     // MARK: - Metadata Persistence
-
-    private func ensureMetadataLoaded() async {
-        loadMetadataIfNeeded()
-    }
 
     private func loadMetadataIfNeeded() {
         if !metadataLoaded {

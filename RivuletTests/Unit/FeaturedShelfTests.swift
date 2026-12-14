@@ -690,6 +690,45 @@ struct FeaturedShelfTests {
         await task.value
     }
 
+    @Test(arguments: [ImageQuality.thumb, .featuredBackdrop])
+    func rateLimitedSizeRetriesAfterOriginalFallback(quality: ImageQuality) async throws {
+        let url = try #require(URL(string: "https://example.com/library/metadata/limited-\(UUID())/art?X-Plex-Token=test"))
+        let session = FeaturedArtworkProtocol.makeSession()
+        defer { session.invalidateAndCancel() }
+        let cache = ImageCacheManager(cacheDirectory: nil, session: session)
+        let original = try #require(await cache.image(for: url, quality: quality))
+        let resized = try #require(await cache.image(for: url, quality: quality))
+        #expect(resized !== original)
+        #expect(FeaturedArtworkProtocol.requestCount(for: url) == 1)
+        #expect(FeaturedArtworkProtocol.requestCount(for: quality.requestURL(for: url)) == 2)
+        #expect(cache.cachedImage(for: url, quality: quality) === resized)
+    }
+
+    @Test(arguments: [false, true])
+    func maskedRebindKeepsOnlyAnEligibleBackdrop(changeItem: Bool) async throws {
+        let session = FeaturedArtworkProtocol.makeSession()
+        defer { session.invalidateAndCancel() }
+        let cache = ImageCacheManager(cacheDirectory: nil, session: session)
+        let cell = FeaturedMediaCell(frame: .zero, maskArtwork: true)
+        defer { cell.prepareForReuse() }
+        var metadata = PlexMetadata(ratingKey: "1", type: "movie", title: "Film")
+        metadata.art = "/library/metadata/1/art"
+        cell.configure(item: mediaItem(metadata), imageCache: cache)
+        try await waitForPlayerCondition { cell.previewArtworkLoaded }
+        let view = try #require(cell.previewArtworkView as? UIImageView)
+        let backdrop = try #require(view.image)
+        metadata.Image = [PlexImage(type: "backgroundSquare", url: "/library/metadata/1/square")]
+        let item = mediaItem(metadata)
+        let square = try #require(item.artwork.square)
+        try #require(await cache.image(for: square, quality: .featuredSquare) != nil)
+        cell.configure(item: item, imageCache: cache)
+        #expect(view.image === backdrop)
+        if changeItem { metadata.ratingKey = "2" } else { metadata.art = nil }
+        cell.configure(item: mediaItem(metadata), imageCache: cache)
+        #expect(!cell.previewArtworkLoaded)
+        try await waitForPlayerCondition { cell.previewArtworkLoaded && view.image !== backdrop }
+    }
+
     @Test
     func maskedArtworkSurvivesLateSquareReplacementAndReuse() async throws {
         let key = "delayed-\(UUID().uuidString)"
@@ -783,23 +822,61 @@ struct FeaturedShelfTests {
         }
     }
 
-    @Test(arguments: [ImageQuality.thumb, .featuredBackdrop])
-    func fallbackRefreshesFromTheOriginalFile(quality: ImageQuality) async throws {
-        let url = try #require(URL(string: "https://example.com/library/metadata/original/art?X-Plex-Token=test"))
-        let directory = try makeCacheDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
+    private func seedStaleArtwork(_ url: URL, in directory: URL) throws {
         let key = url.absoluteString.sha256Hash()
         let data = try #require(solidImage(.blue, size: CGSize(width: 8, height: 1)).pngData())
         try data.write(to: directory.appendingPathComponent(key))
         let entry = ImageCacheEntry(cachedAt: .distantPast, lastAccessedAt: Date(), fileSize: Int64(data.count))
         try JSONEncoder().encode([key: entry]).write(to: directory.appendingPathComponent("image_cache_metadata.json"))
+    }
+
+    @Test
+    func failedRefreshKeepsDecodedTiersAndBacksOff() async throws {
+        let url = try #require(URL(string: "https://example.com/stale-\(UUID())"))
+        let directory = try makeCacheDirectory()
+        let files = FileManager.default
+        defer {
+            try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+            try? files.removeItem(at: directory)
+        }
+        try seedStaleArtwork(url, in: directory)
+        try files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
+        let session = FeaturedArtworkProtocol.makeSession()
+        defer { session.invalidateAndCancel() }
+        let cache = ImageCacheManager(cacheDirectory: directory, session: session)
+        let full = try #require(await cache.image(for: url, quality: .full))
+        let thumb = try #require(await cache.image(for: url, quality: .thumb))
+        await cache.refreshIfStale(url: url)
+        await cache.refreshIfStale(url: url)
+        #expect(FeaturedArtworkProtocol.requestCount(for: url) == 1)
+        try #require(await cache.imageFullSize(for: url, forceRefresh: true) != nil)
+        #expect(cache.cachedImage(for: url, quality: .full) === full)
+        #expect(cache.cachedImage(for: url, quality: .thumb) === thumb)
+        #expect(full.cgImage?.height == 1)
+
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+        let fresh = try #require(await cache.imageFullSize(for: url, forceRefresh: true))
+        #expect((fresh.cgImage?.height ?? 0) > 1)
+        #expect(cache.cachedImage(for: url, quality: .thumb) == nil)
+        #expect(FeaturedArtworkProtocol.requestCount(for: url) == 3)
+    }
+
+    @Test(arguments: [ImageQuality.thumb, .featuredBackdrop])
+    func fallbackRefreshesFromTheOriginalFile(quality: ImageQuality) async throws {
+        let url = try #require(URL(string: "https://example.com/library/metadata/original-\(UUID())/art?X-Plex-Token=test"))
+        let directory = try makeCacheDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try seedStaleArtwork(url, in: directory)
         let session = FeaturedArtworkProtocol.makeSession()
         defer { session.invalidateAndCancel() }
         let cache = ImageCacheManager(cacheDirectory: directory, session: session)
         let stale = try #require(await cache.image(for: url, quality: quality))
         #expect(stale.cgImage?.height == 1)
         try await waitForPlayerCondition { cache.cachedImage(for: url, quality: quality) == nil }
+        let count = FeaturedArtworkProtocol.requestCount(for: url)
         let fresh = try #require(await cache.image(for: url, quality: quality))
+        #expect(FeaturedArtworkProtocol.requestCount(for: url) == count)
+        #expect(FeaturedArtworkProtocol.requestCount(for: quality.requestURL(for: url)) == 1)
         #expect((fresh.cgImage?.height ?? 0) > 1)
         #expect(cache.cachedImage(for: url, quality: quality) === fresh)
     }
@@ -1178,6 +1255,14 @@ struct FeaturedShelfTests {
     @Test(ExclusiveKeyWindowTrait(), arguments: [false, true])
     func featuredFooterStaysOnArtworkDuringFocus(isWatched: Bool) async throws {
         final class Host: UIViewController {
+            var sampleLift: (() -> Void)?
+            override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
+                super.didUpdateFocus(in: context, with: coordinator)
+                guard context.nextFocusedItem === target, let sampleLift else { return }
+                self.sampleLift = nil
+                coordinator.addCoordinatedFocusingAnimations({ _ in sampleLift() }, completion: nil)
+            }
+
             var target: UIView?
             override var preferredFocusEnvironments: [UIFocusEnvironment] {
                 target.map { [$0] } ?? super.preferredFocusEnvironments
@@ -1240,14 +1325,19 @@ struct FeaturedShelfTests {
         #expect(badges.showsDot)
         #expect(!badges.showsBadges)
         #expect(first.previewArtworkBounds == art.bounds)
-        try await move(to: first)
         let sourceWindow = try #require(first.window)
-        #expect(first.isPreviewArtworkLiftAnimating)
         func capture(freshlyShown: Bool = false) -> PreviewEntrySnapshot? {
             PreviewEntrySnapshot.capture(first, itemIndex: 0, in: sourceWindow, freshlyShown: freshlyShown)
         }
-        #expect(capture() == nil)
-        #expect(capture(freshlyShown: true) == nil)
+        var sampled = false
+        host.sampleLift = {
+            #expect(first.isPreviewArtworkLiftAnimating)
+            #expect(capture() == nil)
+            #expect(capture(freshlyShown: true) == nil)
+            sampled = true
+        }
+        try await move(to: first)
+        #expect(sampled)
         _ = frames()
         let metadataAtFocusUpdate = metadata.frame
         let indicatorAtFocusUpdate = indicator.frame
@@ -1350,6 +1440,12 @@ struct FeaturedShelfTests {
 }
 
 private nonisolated final class FeaturedArtworkProtocol: URLProtocol {
+    private static let counts = Mutex<[URL: Int]>([:])
+
+    static func requestCount(for url: URL) -> Int {
+        counts.withLock { $0[url, default: 0] }
+    }
+
     private static let pending = Mutex<[URL: FeaturedArtworkProtocol]>([:])
     private static let image = Data(base64Encoded:
         "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAFCAIAAADtz9qMAAAAEElEQVR4nGP4z8AARwxkcACbwRPtBhPQCgAAAABJRU5ErkJggg=="
@@ -1372,7 +1468,16 @@ private nonisolated final class FeaturedArtworkProtocol: URLProtocol {
             Self.pending.withLock { $0[url] = self }
             return
         }
-        let refusedSize = source == "/library/metadata/original/art" && url.path == "/photo/:/transcode"
+        let count = Self.counts.withLock {
+            $0[url, default: 0] += 1
+            return $0[url, default: 0]
+        }
+        let sized = url.path == "/photo/:/transcode"
+        if sized, source.contains("/limited-"), count == 1 {
+            respond(to: url, status: 429)
+            return
+        }
+        let refusedSize = source.hasPrefix("/library/metadata/original") && sized
         let status = source.hasSuffix("/squareArt") || refusedSize ? 404 : 200
         respond(to: url, status: status)
     }

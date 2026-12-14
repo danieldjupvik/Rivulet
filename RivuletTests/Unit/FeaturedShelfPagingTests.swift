@@ -457,7 +457,8 @@ extension FeaturedShelfTests {
         pages.apply(PagedResult(items: [movies[23], movies[24], movies[24]], total: 28, nextPage: next),
                     request: first, hub: hub)
         #expect(pages.page(for: hub, approaching: movies[24]) == next)
-        let refresh = pages.reload(from: .init(hub), to: .init(hub, refresh: 1), pending: nil)
+        var refreshing = pages
+        let refresh = refreshing.reload(from: .init(hub), to: .init(hub, refresh: 1), pending: nil)
         #expect(refresh == Page(offset: 24, limit: 3))
         pages.apply(PagedResult(items: Array(movies.suffix(2)), total: 29, nextPage: nil), request: next, hub: hub)
         #expect((hub.items + pages.extra).map(\.id) == movies.map(\.id))
