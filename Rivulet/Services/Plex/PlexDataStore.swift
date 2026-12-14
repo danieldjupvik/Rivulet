@@ -44,6 +44,7 @@ class PlexDataStore: ObservableObject {
     /// Each pinned library's Home rows from `/hubs/promoted` (one request, shared with iOS
     /// through `getPromotedHubs`). Until it answers, `homeHubs` reads `libraryHubs`.
     private var promotedHubs: [String: [PlexHub]] = [:]
+    private var promotedHubOrder = AnswerOrder<String>()
     var libraryHubOrder = AnswerOrder<String>()
     // Re-projecting cached rows must not refetch their paginated items.
     private(set) var promotedRefresh = 0
@@ -1220,13 +1221,15 @@ class PlexDataStore: ObservableObject {
 
     /// One request for every pinned library's Home rows. A failure keeps the last answer.
     private func loadPromotedHubs(serverURL: String, token: String, userId: Int?) async {
+        let ticket = promotedHubOrder.ask()
         let libraries = librariesPinnedToHome
         let ids = libraries.map { $0.key.replacingOccurrences(of: "/library/sections/", with: "") }
         do {
             let byID = try await networkManager.getPromotedHubs(
                 serverURL: serverURL, authToken: token, sectionIDs: ids, userId: userId
             )
-            guard authManager.selectedServerToken == token else { return }
+            guard !Task.isCancelled, authManager.selectedServerToken == token,
+                  promotedHubOrder.takes(ticket, for: token) else { return }
             var hubs: [String: [PlexHub]] = [:]
             for (library, id) in zip(libraries, ids) { hubs[library.key] = byID[id] }
             #if DEBUG

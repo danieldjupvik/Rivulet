@@ -97,10 +97,18 @@ extension FeaturedShelfTests {
         }
         let shelf = TVFeaturedShelf(hub: cached, registry: registry, visible: { [] }, onChange: {})
         let visible = try #require(shelf.items.last)
+        func focusIdentity(_ item: MediaItem) -> String? {
+            var section = HomeSectionData.hub(id: .hub(cached.id), title: cached.title, items: [item],
+                                              isContinueWatching: false, hubKey: nil, hubIdentifier: "movie.curated")
+            section.isFeatured = true
+            return PlexHomeViewController.shelfIdentity(section, at: 0)
+        }
+        let originalIdentity = try #require(focusIdentity(visible))
         if connectionChangesWhileVisible { registry.register(live) }
-        shelf.willDisplay(visible)
+        shelf.willDisplay(try #require(shelf.items.last))
         try await waitForPlayerCondition { !shelf.isLoading }
         #expect(shelf.items.map(\.ref.itemID) == ["1", "2"])
+        #expect(shelf.items.allSatisfy { registry.provider(for: $0.ref.providerID)?.id == live.id })
 
         let movie = PlexMediaMapper.item(PlexMetadata(ratingKey: "1", type: "movie", title: "One"),
                                          providerID: live.id, serverURL: live.serverURL, authToken: "test")
@@ -111,7 +119,9 @@ extension FeaturedShelfTests {
         try await waitForPlayerCondition { !shelf.isLoading }
         #expect(network.calls.map(\.offset) == [1, 1])
         #expect(shelf.items.map(\.ref.itemID) == ["1", "3"])
-        #expect(shelf.items.allSatisfy { $0.ref.providerID == visible.ref.providerID })
+        #expect(shelf.items.allSatisfy { registry.provider(for: $0.ref.providerID)?.id == live.id })
+        let refreshed = try #require(shelf.items.first)
+        #expect(focusIdentity(refreshed) == originalIdentity)
     }
 
     @Test
@@ -138,6 +148,7 @@ extension FeaturedShelfTests {
         try await waitForPlayerCondition { !shelf.isLoading }
         #expect(shelf.items.map(\.ref.itemID) == ["1", "2"])
         #expect(shelf.total == 2)
+        #expect(shelf.items.allSatisfy { $0.ref.providerID == provider.id })
         shelf.update(initial)
         #expect(!shelf.isLoading)
 

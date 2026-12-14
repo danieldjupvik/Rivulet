@@ -4099,6 +4099,9 @@ final class PlexHomeViewController: UIViewController {
     /// Who a shelf tile is, by item and server: what a press checks against the tile on screen.
     static func shelfIdentity(_ section: HomeSectionData, at index: Int) -> String? {
         guard index >= 0 else { return nil }
+        if section.isFeatured {
+            return section.items[safe: index].map { "\(section.id.raw)|\($0.ref.itemID)" }
+        }
         switch section.kind {
         case .watchlist: return section.watchlistItems[safe: index]?.id
         case .searchPeople: return section.people[safe: index].map { "\($0.providerID)|\($0.id)" }

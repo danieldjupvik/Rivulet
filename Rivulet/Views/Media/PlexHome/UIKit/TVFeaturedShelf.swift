@@ -46,7 +46,17 @@ final class TVFeaturedShelf {
 
     deinit { task?.cancel() }
 
-    var items: [MediaItem] { (hub.items + pages.extra).uniqued() }
+    // Paging uses one stable ID across connection changes. Card actions need the live provider.
+    var items: [MediaItem] {
+        let cards = (hub.items + pages.extra).uniqued()
+        guard secondaryProviderID == nil, let id = registry.plexProvider?.id, id != hub.providerID else { return cards }
+        return cards.map { $0.withProviderID(id) }
+    }
+
+    private var visiblePageIDs: Set<MediaItemRef> {
+        Set(visible().map { MediaItemRef(providerID: hub.providerID, itemID: $0.itemID) })
+    }
+
     var isLoading: Bool { pending != nil }
 
     func update(_ updated: MediaHub) {
@@ -57,11 +67,11 @@ final class TVFeaturedShelf {
         guard old != new else { return }
         task?.cancel()
         total = nil
-        load(pages.reload(from: old, to: new, pending: pending, visible: visible()))
+        load(pages.reload(from: old, to: new, pending: pending, visible: visiblePageIDs))
     }
 
     func willDisplay(_ item: MediaItem) {
-        guard pending == nil, let page = pages.page(for: hub, approaching: item) else { return }
+        guard pending == nil, let page = pages.page(for: hub, approaching: item.withProviderID(hub.providerID)) else { return }
         load(page)
         onChange()
     }
@@ -79,7 +89,7 @@ final class TVFeaturedShelf {
                                      total: response.total, nextPage: response.nextPage)
             }
             if let result { total = result.total }
-            load(pages.apply(result, request: page, hub: hub, visible: visible()))
+            load(pages.apply(result, request: page, hub: hub, visible: visiblePageIDs))
             onChange()
         }
     }
