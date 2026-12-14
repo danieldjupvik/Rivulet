@@ -2,7 +2,9 @@
 // Copyright (C) 2025-2026 Bain Gurley
 
 // Poster artwork with the Apple TV app's 20 pt corner drawn into the image (#581, #818).
-// TVPosterView can ignore a corner radius set directly on its image view.
+// TVPosterView ignores a corner set on its image view and clips to the system corner,
+// about 6 pt on tvOS 26 (#818), so the corner must live in the artwork. With it there,
+// the focus mask can be off: the Liquid Glass rim then follows the artwork's corner.
 // Outside the corner the artwork keeps its own transparency.
 
 import TVUIKit
@@ -14,8 +16,8 @@ extension TVPosterView {
         let imageView = self.imageView
         guard imageView.masksFocusEffectToContents else { return }
 
-        // tvOS can retain the transparent placeholder's alpha. Re-enable the mask
-        // after assigning the artwork so the highlight follows the new image.
+        // The mask keeps the transparent placeholder's alpha, which hides the shine;
+        // turning it off and on again rebuilds it from the artwork.
         imageView.masksFocusEffectToContents = false
         imageView.masksFocusEffectToContents = true
     }
@@ -33,8 +35,8 @@ nonisolated enum RoundedPoster {
 
     private static let queue = DispatchQueue(label: "rivulet.rounded-poster", qos: .userInitiated)
 
-    // Apple TV HD and the first Apple TV 4K need a mask to keep the highlight
-    // inside the rounded corners. On Liquid Glass, masking removes the bright rim.
+    /// Apple TV HD and the first Apple TV 4K have no Liquid Glass and need the mask to keep
+    /// the highlight inside the corner; on every later box the mask would hide the rim.
     static let masksFocusEffectToContents: Bool = {
         var system = utsname()
         guard uname(&system) == 0 else { return true }
@@ -48,6 +50,7 @@ nonisolated enum RoundedPoster {
         model == "AppleTV5,3" || model == "AppleTV6,2"
     }
 
+    /// For overlays drawn over the poster, never the poster's image view (see the top).
     @MainActor
     static func configureViewCorners(_ view: UIView) {
         view.cornerConfiguration = .uniformCorners(radius: .fixed(cornerRadius))

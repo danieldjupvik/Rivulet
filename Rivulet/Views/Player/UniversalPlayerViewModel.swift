@@ -816,6 +816,9 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
     private var pausedPosterTimers: [Timer] = []
     private static let pauseScreenSchedule: [(delay: TimeInterval, tier: PausePresentation)] =
         [(10, .info), (30, .art), (120, .dimmed)]
+    /// Settings > Playback > Pause Screen. Off leaves the paused frame on screen.
+    static let pauseScreenKey = "pauseScreen"
+    static var pauseScreenEnabled: Bool { SettingsStore.bool(pauseScreenKey, default: true) }
     /// True while a rail panel is presented, so the pause screen stays off.
     /// Set by `PlayerContainerViewController`.
     var isRailPanelOpen = false {
@@ -2133,18 +2136,16 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         default: break
         }
 
+        startControlsHideTimer()
         if state == .playing {
             // Not while swapping: the reused player's CurrentValueSubject
             // replays the OUTGOING episode's `.playing` into the re-bind, and
             // taking that as "the new item started" would re-arm the funnel for
             // the old stream's EOF.
             if !isSwappingItem { currentItemHasStarted = true }
-            startControlsHideTimer()
             UIApplication.shared.isIdleTimerDisabled = true
             cancelPausedPosterTimer()
         } else {
-            controlsTimer?.invalidate()
-            controlsTimer = nil
             autoHideBackDeadline = nil
             if state == .paused || state == .ended || state == .idle {
                 UIApplication.shared.isIdleTimerDisabled = false
@@ -5661,7 +5662,7 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
     func autoHideControls(now: CFTimeInterval = CACurrentMediaTime()) {
         controlsTimer?.invalidate()
         controlsTimer = nil
-        autoHideBackDeadline = now + 0.5
+        autoHideBackDeadline = playbackState == .playing ? now + 0.5 : nil
         withAnimation(.easeOut(duration: 0.3)) { showControls = false }
     }
 
@@ -5687,15 +5688,19 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
         }
     }
 
+    private var shouldTimeOutControls: Bool {
+        !isRailPanelOpen && (playbackState == .playing || (playbackState == .paused && !Self.pauseScreenEnabled))
+    }
+
     private func startControlsHideTimer() {
         controlsTimer?.invalidate()
         controlsTimer = nil
-        guard playbackState == .playing, !isRailPanelOpen else { return }
+        guard shouldTimeOutControls else { return }
         let timer = Timer(timeInterval: Self.controlsHideDelay, repeats: false) { [weak self] timer in
             MainActor.assumeIsolated {
                 guard let self, self.controlsTimer === timer else { return }
                 self.controlsTimer = nil
-                guard self.playbackState == .playing, !self.isRailPanelOpen, self.controlsAllowAutoHide else { return }
+                guard self.shouldTimeOutControls, self.controlsAllowAutoHide else { return }
                 self.autoHideControls()
             }
         }
@@ -5725,7 +5730,7 @@ final class UniversalPlayerViewModel: ObservableObject, WatchTogetherPlayer {
     /// panel is open (`isRailPanelOpen`): the pause screen is full-screen and
     /// would show through/around the panel.
     private func startPausedPosterTimer() {
-        guard !isRailPanelOpen else { return }
+        guard !isRailPanelOpen, Self.pauseScreenEnabled else { return }
         pausedPosterTimers.forEach { $0.invalidate() }
         pausedPosterTimers = Self.pauseScreenSchedule.map { step in
             Timer.scheduledTimer(withTimeInterval: step.delay, repeats: false) { [weak self] _ in
