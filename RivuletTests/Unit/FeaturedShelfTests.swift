@@ -8,6 +8,8 @@ import Testing
 import UIKit
 @testable import Rivulet
 
+private let logoPixels = CGSize(width: 352, height: 156)
+
 @MainActor
 struct FeaturedShelfTests {
     private let movieLabel = String(localized: "Movie")
@@ -128,21 +130,15 @@ struct FeaturedShelfTests {
         #expect(wider.leadingIndex(at: -40, itemCount: 24) == 0)
     }
 
-    @Test(arguments: [(440, 20, 1), (992, 28, 2), (1320, 20, 3)])
-    func adaptiveShelfShowsWholeCardsAndAPeek(width: CGFloat, margin: CGFloat, columns: Int) {
+    @Test(arguments: [
+        (440, 20, 1, 400.0), (592, 20, 1, 344.5), (992, 28, 2, 437.0),
+        (1200, 20, 3, 356.5), (1320, 20, 3, 396.5), (1600, 20, 3, 490.0)
+    ])
+    func adaptiveShelfShowsWholeCardsAndAPeek(width: CGFloat, margin: CGFloat, columns: Int, expected: CGFloat) {
         let layout = FeaturedShelfLayout(width: width, margin: margin)
         #expect(layout.columns == columns)
-        let nextCard = margin + CGFloat(columns) * (layout.tileWidth + layout.gap)
-        #expect(nextCard < width)
-        #expect(nextCard + layout.tileWidth > width)
-        #expect(layout.tileWidth >= 390)
-    }
-
-    @Test(arguments: [(592, 344.5), (1200, 356.5), (1320, 396.5), (1600, 490)])
-    func featuredCardsMatchWindowedPortraitAndLandscapeWidths(width: CGFloat, expected: CGFloat) {
-        let layout = FeaturedShelfLayout(width: width, margin: 20)
         #expect(abs(layout.tileWidth - expected) <= 0.5)
-        let nextCard = 20 + CGFloat(layout.columns) * (layout.tileWidth + layout.gap)
+        let nextCard = margin + CGFloat(columns) * (layout.tileWidth + layout.gap)
         #expect(nextCard < width)
         #expect(nextCard + layout.tileWidth > width)
     }
@@ -212,37 +208,23 @@ struct FeaturedShelfTests {
     }
 
     @Test
-    func featuredFooterReusesTintOnlyForTheSameBitmap() async throws {
-        let original = try #require(solidImage(.red).cgImage)
-        let replacement = try #require(solidImage(.blue).cgImage)
-        let first = await FeaturedFooterTint.color(for: original)
-        #expect(FeaturedFooterTint.cached(for: original) == first)
-        #expect(FeaturedFooterTint.cached(for: replacement) == nil)
-        let second = await FeaturedFooterTint.color(for: replacement)
-        #expect(second != first)
-    }
-
-    @Test
     func resizingKeepsThePreferredArtworkUntilAnEqualOrBetterImageIsReady() throws {
         let square = FeaturedArtwork(kind: .square, url: URL(filePath: "/square"))
         let backdrop = FeaturedArtwork(kind: .backdrop, url: URL(filePath: "/backdrop"))
         let poster = FeaturedArtwork(kind: .poster, url: URL(filePath: "/poster"))
         let requests = [square, backdrop, poster]
         let bitmap = try #require(solidImage(.red).cgImage)
-        let resized = FeaturedMediaCard.ArtworkPlan(requests, displaying: .square) { $0 == backdrop.url ? bitmap : nil }
-        #expect(resized.hit == nil)
-        #expect(Array(resized.pending) == [square])
-        let uncached = FeaturedMediaCard.ArtworkPlan(requests, displaying: .backdrop) { _ in nil }
-        #expect(Array(uncached.pending) == [square, backdrop])
-        let same = FeaturedMediaCard.ArtworkPlan(requests, displaying: .backdrop) { $0 == backdrop.url ? bitmap : nil }
-        #expect(same.hit?.kind == .backdrop)
-        #expect(Array(same.pending) == [square])
-        let upgrade = FeaturedMediaCard.ArtworkPlan(requests, displaying: .backdrop) { $0 == square.url ? bitmap : nil }
-        #expect(upgrade.hit?.kind == .square)
-        #expect(upgrade.pending.isEmpty)
-        let cold = FeaturedMediaCard.ArtworkPlan(requests, displaying: nil) { $0 == poster.url ? bitmap : nil }
-        #expect(cold.hit?.kind == .poster)
-        #expect(Array(cold.pending) == [square, backdrop])
+        func check(displaying: FeaturedArtwork.Kind?, cached: FeaturedArtwork?, hit: FeaturedArtwork.Kind?,
+                   pending: [FeaturedArtwork]) {
+            let plan = FeaturedMediaCard.ArtworkPlan(requests, displaying: displaying) { $0 == cached?.url ? bitmap : nil }
+            #expect(plan.hit?.kind == hit)
+            #expect(Array(plan.pending) == pending)
+        }
+        check(displaying: .square, cached: backdrop, hit: nil, pending: [square])
+        check(displaying: .backdrop, cached: nil, hit: nil, pending: [square, backdrop])
+        check(displaying: .backdrop, cached: backdrop, hit: .backdrop, pending: [square])
+        check(displaying: .backdrop, cached: square, hit: .square, pending: [])
+        check(displaying: nil, cached: poster, hit: .poster, pending: [square, backdrop])
     }
 
     @Test(ExclusiveKeyWindowTrait())
@@ -265,8 +247,12 @@ struct FeaturedShelfTests {
         let window = try show(card)
         defer { window.restorePreviousWindow() }
         try await waitForPlayerCondition { FeaturedFooterTint.cached(for: original) != nil }
+        let first = try #require(FeaturedFooterTint.cached(for: original))
+        #expect(FeaturedFooterTint.cached(for: replacement) == nil)
         logos.invalidate()
         try await waitForPlayerCondition { FeaturedFooterTint.cached(for: replacement) != nil }
+        let second = try #require(FeaturedFooterTint.cached(for: replacement))
+        #expect(second != first)
         #expect(loads == [poster, poster])
     }
 
@@ -308,7 +294,6 @@ struct FeaturedShelfTests {
     @Test
     func clearingFeaturedLogosDropsCachedAndPendingImagesAtTheSameURL() async throws {
         let url = URL(filePath: "/logo.svg")
-        let pixels = CGSize(width: 352, height: 156)
         let original = try #require(solidImage(.red).cgImage)
         let updated = try #require(solidImage(.blue).cgImage)
         let gate = AsyncStream<Void>.makeStream()
@@ -323,7 +308,7 @@ struct FeaturedShelfTests {
             }
             return updated
         }
-        #expect(await logos.prepare(url, pixels: pixels) === original)
+        #expect(await logos.prepare(url, pixels: logoPixels) === original)
         let pending = Task {
             await logos.prepare(url, pixels: CGSize(width: 528, height: 234), platformCache: { _ in original })
         }
@@ -332,7 +317,7 @@ struct FeaturedShelfTests {
         #expect(logos.image(for: url) == nil)
         gate.continuation.finish()
         #expect(await pending.value == nil)
-        #expect(await logos.prepare(url, pixels: pixels) === updated)
+        #expect(await logos.prepare(url, pixels: logoPixels) === updated)
         #expect(logos.image(for: url) === updated)
         #expect(loads == 3)
     }
@@ -344,17 +329,16 @@ struct FeaturedShelfTests {
     @Test
     func featuredLogoReusesThePlatformBitmapBeforeDownloading() async throws {
         let url = try #require(URL(string: "https://example.com/logo.png"))
-        let pixels = CGSize(width: 352, height: 156)
         let bitmap = try undersizedLogo()
         var loads = 0
         let logos = FeaturedLogos { _, _ in
             loads += 1
             return nil
         }
-        let hit = await logos.prepare(url, pixels: pixels, platformCache: { $0 == url ? bitmap : nil })
+        let hit = await logos.prepare(url, pixels: logoPixels, platformCache: { $0 == url ? bitmap : nil })
         #expect(hit === bitmap)
         #expect(loads == 0)
-        let miss = await logos.prepare(url, pixels: pixels)
+        let miss = await logos.prepare(url, pixels: logoPixels)
         #expect(miss == nil)
         #expect(loads == 1)
     }
@@ -362,20 +346,19 @@ struct FeaturedShelfTests {
     @Test
     func featuredLogoKeepsCachedSVGWhenUpgradeFailsAndRetries() async throws {
         let url = try #require(URL(string: "https://example.com/logo.svg"))
-        let pixels = CGSize(width: 352, height: 156)
         let small = try undersizedLogo()
         let large = try #require(solidImage(.blue, size: CGSize(width: 320, height: 64)).cgImage)
         var loads = 0
         let logos = FeaturedLogos { _, size in
             loads += 1
-            #expect(size == pixels)
+            #expect(size == logoPixels)
             return loads == 1 ? nil : large
         }
-        #expect(await logos.prepare(url, pixels: pixels, platformCache: { _ in large }) === large)
+        #expect(await logos.prepare(url, pixels: logoPixels, platformCache: { _ in large }) === large)
         #expect(loads == 0)
-        #expect(await logos.prepare(url, pixels: pixels, platformCache: { _ in small }) === small)
+        #expect(await logos.prepare(url, pixels: logoPixels, platformCache: { _ in small }) === small)
         #expect(loads == 1)
-        #expect(await logos.prepare(url, pixels: pixels, platformCache: { _ in small }) === large)
+        #expect(await logos.prepare(url, pixels: logoPixels, platformCache: { _ in small }) === large)
         #expect(loads == 2)
     }
 
@@ -383,14 +366,13 @@ struct FeaturedShelfTests {
     func extensionlessLogoUsesCachedSVGBytesWithoutRefetching() async throws {
         let url = try #require(URL(string: "https://example.com/\(UUID())/clearLogo?X-Plex-Token=test"))
         let request = ArtworkRequest.request(for: url)
-        let pixels = CGSize(width: 352, height: 156)
         let small = try undersizedLogo()
         let logos = FeaturedLogos { _, _ in
             Issue.record("A cached extensionless logo should not trigger a download")
             return nil
         }
-        let prefetch = Task.immediate { await logos.prepare(url, pixels: pixels, platformCache: { _ in small }) }
-        let visibleAfterEviction = Task.immediate { await logos.prepare(url, pixels: pixels) }
+        let prefetch = Task.immediate { await logos.prepare(url, pixels: logoPixels, platformCache: { _ in small }) }
+        let visibleAfterEviction = Task.immediate { await logos.prepare(url, pixels: logoPixels) }
         #expect(await prefetch.value === small)
         #expect(await visibleAfterEviction.value === small)
 
@@ -398,14 +380,13 @@ struct FeaturedShelfTests {
         let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
         ArtworkRequest.urlCache.storeCachedResponse(CachedURLResponse(response: response, data: svg), for: request)
         defer { ArtworkRequest.urlCache.removeCachedResponse(for: request) }
-        let upgraded = await logos.prepare(url, pixels: pixels, platformCache: { _ in small })
-        #expect(upgraded?.width == Int(pixels.width))
+        let upgraded = await logos.prepare(url, pixels: logoPixels, platformCache: { _ in small })
+        #expect(upgraded?.width == Int(logoPixels.width))
     }
 
     @Test(arguments: [1, 3])
     func featuredLogoCancelsWhenTheLastCallerLeaves(callers: Int) async throws {
         let url = try #require(URL(string: "https://example.com/logo.png"))
-        let pixels = CGSize(width: 352, height: 156)
         let gate = AsyncStream<Void>.makeStream()
         defer { gate.continuation.finish() }
         var loads = 0
@@ -417,7 +398,7 @@ struct FeaturedShelfTests {
             return nil
         }
         let requests = (0..<callers).map { _ in
-            Task.immediate { await logos.prepare(url, pixels: pixels) }
+            Task.immediate { await logos.prepare(url, pixels: logoPixels) }
         }
         try await waitForPlayerCondition { loads > 0 }
         for request in requests { request.cancel() }
@@ -429,7 +410,6 @@ struct FeaturedShelfTests {
     @Test
     func visibleCardKeepsTheSharedLogoWhenPrefetchIsCancelled() async throws {
         let url = try #require(URL(string: "https://example.com/logo.png"))
-        let pixels = CGSize(width: 352, height: 156)
         let bitmap = try #require(solidImage(.red).cgImage)
         let gate = AsyncStream<Void>.makeStream()
         defer { gate.continuation.finish() }
@@ -439,9 +419,9 @@ struct FeaturedShelfTests {
             for await _ in gate.stream { break }
             return Task.isCancelled ? nil : bitmap
         }
-        let prefetch = Task { await logos.prepare(url, pixels: pixels) }
+        let prefetch = Task { await logos.prepare(url, pixels: logoPixels) }
         try await waitForPlayerCondition { loads == 1 }
-        let visible = Task.immediate { await logos.prepare(url, pixels: pixels) }
+        let visible = Task.immediate { await logos.prepare(url, pixels: logoPixels) }
         prefetch.cancel()
         gate.continuation.finish()
         #expect(await visible.value === bitmap)
@@ -459,8 +439,7 @@ struct FeaturedShelfTests {
         let original = solidImage(.red.withAlphaComponent(0.5), size: CGSize(width: 4320, height: 864))
         try #require(original.pngData()).write(to: url)
         let logos = FeaturedLogos()
-        let pixels = CGSize(width: 352, height: 156)
-        let image = try #require(await logos.prepare(url, pixels: pixels))
+        let image = try #require(await logos.prepare(url, pixels: logoPixels))
         #expect(image.width <= 352)
         #expect(abs(image.width - 5 * image.height) <= 5)
         #expect(image.bytesPerRow * image.height < 150_000)
@@ -474,7 +453,7 @@ struct FeaturedShelfTests {
         try FileManager.default.removeItem(at: url)
         let failedUpgrade = await logos.prepare(url, pixels: CGSize(width: 704, height: 312))
         #expect(failedUpgrade === larger)
-        let reused = await logos.prepare(url, pixels: pixels)
+        let reused = await logos.prepare(url, pixels: logoPixels)
         #expect(reused === larger)
     }
 

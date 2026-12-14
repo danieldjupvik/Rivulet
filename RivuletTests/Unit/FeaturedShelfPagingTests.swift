@@ -282,16 +282,23 @@ extension FeaturedShelfTests {
         #expect(pages.page(for: hub, approaching: items[2]) == nil)
     }
 
+    private func beginRefresh(_ pages: inout FeaturedShelfPages, hub: MediaHub, tail: [MediaItem]) throws -> (Page, Page) {
+        let first = try #require(pages.page(for: hub, approaching: hub.items[0]))
+        let result = PagedResult(items: tail, total: hub.items.count + tail.count, nextPage: nil)
+        pages.apply(result, request: first, hub: hub)
+        let last = try #require(tail.last)
+        #expect(pages.page(for: hub, approaching: last) == nil)
+        let reload = pages.reload(from: .init(hub), to: .init(hub, refresh: 1), pending: nil)
+        return (first, try #require(reload))
+    }
+
     @Test
     func partialRefreshKeepsLoadedCardsUntilTheWholeRangeArrives() throws {
         let movies = makeMovies(0..<12)
         let hub = makeHub([movies[0]])
         var pages = FeaturedShelfPages()
-        let first = try #require(pages.page(for: hub, approaching: movies[0]))
         let original = Array(movies[1...8])
-        pages.apply(PagedResult(items: original, total: 9, nextPage: nil), request: first, hub: hub)
-        let reload = pages.reload(from: .init(hub), to: .init(hub, refresh: 1), pending: nil)
-        let request = try #require(reload)
+        let (first, request) = try beginRefresh(&pages, hub: hub, tail: original)
         let start = PagedResult(items: [movies[9], movies[2]], total: 12, nextPage: Page(offset: 3, limit: request.limit))
         let next = pages.apply(start, request: request, hub: hub, visible: [movies[8].id])
         #expect(pages.extra.map(\.id) == original.map(\.id))
@@ -313,11 +320,8 @@ extension FeaturedShelfTests {
         let movies = makeMovies(0..<6)
         let hub = makeHub([movies[0]])
         var pages = FeaturedShelfPages()
-        let first = try #require(pages.page(for: hub, approaching: movies[0]))
         let original = Array(movies[1...3])
-        pages.apply(PagedResult(items: original, total: 4, nextPage: nil), request: first, hub: hub)
-        let reload = pages.reload(from: .init(hub), to: .init(hub, refresh: 1), pending: nil)
-        let request = try #require(reload)
+        let (_, request) = try beginRefresh(&pages, hub: hub, tail: original)
         let start = PagedResult(items: [movies[4]], total: 6, nextPage: Page(offset: 2, limit: 3))
         let partial = pages.apply(start, request: request, hub: hub)
         let next = try #require(partial)
@@ -402,12 +406,8 @@ extension FeaturedShelfTests {
         let movies = makeMovies(0..<12)
         let hub = makeHub([movies[0]])
         var pages = FeaturedShelfPages()
-        let first = try #require(pages.page(for: hub, approaching: movies[0]))
         let tail = Array(movies[1...10])
-        pages.apply(PagedResult(items: tail, total: 11, nextPage: nil), request: first, hub: hub)
-        #expect(pages.page(for: hub, approaching: movies[10]) == nil)
-        let reload = pages.reload(from: .init(hub), to: .init(hub, refresh: 1), pending: nil)
-        let request = try #require(reload)
+        let (first, request) = try beginRefresh(&pages, hub: hub, tail: tail)
         let result = PagedResult(items: tail, total: 12, nextPage: Page(offset: 11, limit: request.limit))
         var atStart = pages
         let paused = atStart.apply(result, request: request, hub: hub, visible: [movies[0].id])
