@@ -713,7 +713,9 @@ struct FeaturedShelfTests {
         cell.configure(item: item, imageCache: cache)
         try await waitForPlayerCondition(timeout: .seconds(5)) { cell.previewArtworkLoaded }
         let fallback = try #require(view.image)
-        try #require(FeaturedArtworkProtocol.finishDelayedSquare(at: ImageQuality.featuredSquare.requestURL(for: square)))
+        let sized = ImageQuality.featuredSquare.requestURL(for: square)
+        let blue = try #require(solidImage(.blue).pngData())
+        try #require(FeaturedArtworkProtocol.finishDelayedSquare(at: sized, data: blue))
         try await waitForPlayerCondition(timeout: .seconds(5)) { cell.previewArtworkLoaded && view.image !== fallback }
         let preferred = try #require(view.image)
         let original = try #require(cache.cachedImage(for: square, quality: .featuredSquare))
@@ -734,7 +736,10 @@ struct FeaturedShelfTests {
             let bottom = top + (height - 1) * width * 4
             #expect(bytes[top + 3] == 255)
             #expect(bytes[bottom + 3] == 255)
-            #expect(bytes[bottom] < bytes[top])
+            let channel = image === preferred ? 2 : 0
+            #expect(bytes[bottom + channel] < bytes[top + channel])
+            if image === fallback { #expect(bytes[top] > bytes[top + 2]) }
+            if image === preferred { #expect(bytes[top + 2] > bytes[top]) }
         }
         cell.prepareForReuse()
         #expect(view.image === placeholder)
@@ -775,6 +780,45 @@ struct FeaturedShelfTests {
                 guard let preferred = cache.cachedImage(for: square, quality: .featuredSquare) else { return false }
                 return artwork.image === preferred
             }
+        }
+    }
+
+    @Test(arguments: [ImageQuality.thumb, .featuredBackdrop])
+    func fallbackRefreshesFromTheOriginalFile(quality: ImageQuality) async throws {
+        let url = try #require(URL(string: "https://example.com/library/metadata/original/art?X-Plex-Token=test"))
+        let directory = try makeCacheDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = url.absoluteString.sha256Hash()
+        let data = try #require(solidImage(.blue, size: CGSize(width: 8, height: 1)).pngData())
+        try data.write(to: directory.appendingPathComponent(key))
+        let entry = ImageCacheEntry(cachedAt: .distantPast, lastAccessedAt: Date(), fileSize: Int64(data.count))
+        try JSONEncoder().encode([key: entry]).write(to: directory.appendingPathComponent("image_cache_metadata.json"))
+        let session = FeaturedArtworkProtocol.makeSession()
+        defer { session.invalidateAndCancel() }
+        let cache = ImageCacheManager(cacheDirectory: directory, session: session)
+        let stale = try #require(await cache.image(for: url, quality: quality))
+        #expect(stale.cgImage?.height == 1)
+        try await waitForPlayerCondition { cache.cachedImage(for: url, quality: quality) == nil }
+        let fresh = try #require(await cache.image(for: url, quality: quality))
+        #expect((fresh.cgImage?.height ?? 0) > 1)
+        #expect(cache.cachedImage(for: url, quality: quality) === fresh)
+    }
+
+    @Test(arguments: ["original", "sized"], [ImageQuality.thumb, .featuredBackdrop])
+    func refreshingOriginalOnlyInvalidatesFallbacks(source: String, quality: ImageQuality) async throws {
+        let url = try #require(URL(string: "https://example.com/library/metadata/\(source)/art?X-Plex-Token=test"))
+        let session = FeaturedArtworkProtocol.makeSession()
+        defer { session.invalidateAndCancel() }
+        let cache = ImageCacheManager(cacheDirectory: nil, session: session)
+        let first = try #require(await cache.image(for: url, quality: quality))
+        let hit = await cache.image(for: url, quality: quality)
+        #expect(hit === first)
+        try #require(await cache.imageFullSize(for: url, forceRefresh: true) != nil)
+        let cached = cache.cachedImage(for: url, quality: quality)
+        if source == "original" {
+            #expect(cached == nil)
+        } else {
+            #expect(cached === first)
         }
     }
 
@@ -1328,21 +1372,22 @@ private nonisolated final class FeaturedArtworkProtocol: URLProtocol {
             Self.pending.withLock { $0[url] = self }
             return
         }
-        let status = source.hasSuffix("/squareArt") ? 404 : 200
+        let refusedSize = source == "/library/metadata/original/art" && url.path == "/photo/:/transcode"
+        let status = source.hasSuffix("/squareArt") || refusedSize ? 404 : 200
         respond(to: url, status: status)
     }
 
-    static func finishDelayedSquare(at url: URL) -> Bool {
+    static func finishDelayedSquare(at url: URL, data: Data = image) -> Bool {
         guard let pending = pending.withLock({ $0.removeValue(forKey: url) }) else { return false }
-        pending.respond(to: url, status: 200)
+        pending.respond(to: url, status: 200, data: data)
         return true
     }
 
-    private func respond(to url: URL, status: Int) {
+    private func respond(to url: URL, status: Int, data: Data = image) {
         guard let response = HTTPURLResponse(url: url, statusCode: status,
                                              httpVersion: nil, headerFields: nil) else { return }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        if status == 200 { client?.urlProtocol(self, didLoad: Self.image) }
+        if status == 200 { client?.urlProtocol(self, didLoad: data) }
         client?.urlProtocolDidFinishLoading(self)
     }
 

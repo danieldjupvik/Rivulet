@@ -67,10 +67,22 @@ struct ImageCacheEntry: Codable {
 
 /// Actor-based image cache with disk persistence, LRU eviction, and SSL support
 actor ImageCacheManager: NSObject {
-    static let shared = ImageCacheManager(
-        cacheDirectory: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
+    static let shared: ImageCacheManager = {
+        let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
             .first?.appendingPathComponent("PlexImageCache")
-    )
+        let cache = ImageCacheManager(cacheDirectory: directory)
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { _ in
+            cache.memoryCache.removeAllObjects()
+            MainActor.assumeIsolated {
+                ContinueWatchingCell.purgeMemory()
+                LiveCardCell.purgeMemory()
+            }
+            Task { await DepthLayerCache.shared.purgeMemory() }
+        }
+        return cache
+    }()
 
     // MARK: - Configuration
 
@@ -140,16 +152,6 @@ actor ImageCacheManager: NSObject {
         // By bytes too: 100 screen-sized bitmaps are several GB. Scaled to RAM: 192 MB on a 3 GB Apple TV.
         memoryCache.totalCostLimit = Int(min(400 << 20, max(96 << 20, ProcessInfo.processInfo.physicalMemory / 16)))
         keyCache.countLimit = maxKeyCacheCount
-        NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
-        ) { [memoryCache] _ in
-            memoryCache.removeAllObjects()
-            MainActor.assumeIsolated {
-                ContinueWatchingCell.purgeMemory()
-                LiveCardCell.purgeMemory()
-            }
-            Task { await DepthLayerCache.shared.purgeMemory() }
-        }
         Task {
             await createCacheDirectoryIfNeeded()
             await loadMetadata()
@@ -166,7 +168,10 @@ actor ImageCacheManager: NSObject {
     /// Check memory cache only (for instant display without loading state).
     /// Synchronous from any thread.
     nonisolated func cachedImage(for url: URL, quality: ImageQuality = .thumb) -> UIImage? {
-        memoryCache.object(forKey: memoryKey(diskKey: cacheKey(for: quality.requestURL(for: url)), quality: quality))
+        let sized = quality.requestURL(for: url)
+        let hit = memoryCache.object(forKey: memoryKey(diskKey: cacheKey(for: sized), quality: quality))
+        guard hit == nil, sized != url else { return hit }
+        return memoryCache.object(forKey: memoryKey(diskKey: cacheKey(for: url), quality: quality))
     }
 
     /// Disk cache key (per URL). The on-disk file is the original downloaded bytes,
@@ -195,13 +200,15 @@ actor ImageCacheManager: NSObject {
     /// Stale-while-revalidate: returns cached immediately, refreshes in background if stale.
     func image(for url: URL, quality: ImageQuality = .thumb, forceRefresh: Bool = false) async -> UIImage? {
         let sized = quality.requestURL(for: url)
+        if sized != url, missingURLs.contains(sized),
+           memoryCache.object(forKey: memoryKey(diskKey: cacheKey(for: url), quality: quality)) != nil {
+            return await loadImage(for: url, quality: quality, forceRefresh: forceRefresh)
+        }
         if let image = await loadImage(for: sized, quality: quality, forceRefresh: forceRefresh) { return image }
         // The server would not size it: use the file itself, and stop asking for this one.
         guard sized != url, !Task.isCancelled,
               let image = await loadImage(for: url, quality: quality, forceRefresh: forceRefresh) else { return nil }
         markMissing(sized)
-        memoryCache.setObject(image, forKey: memoryKey(diskKey: cacheKey(for: sized), quality: quality),
-                              cost: Self.byteCost(image))
         return image
     }
 
@@ -236,6 +243,11 @@ actor ImageCacheManager: NSObject {
             // These bytes won't decode on a later try, so don't fetch them again for every cell.
             markMissing(url)
             return nil
+        }
+        if forceRefresh {
+            for tier in ImageQuality.allCases where tier == .thumb || tier.isFeaturedArtwork {
+                memoryCache.removeObject(forKey: memoryKey(diskKey: diskKey, quality: tier))
+            }
         }
         memoryCache.setObject(decoded, forKey: memKey, cost: Self.byteCost(decoded))
         return decoded
@@ -687,7 +699,7 @@ actor ImageCacheManager: NSObject {
         }
 
         if quality.isFeaturedArtwork {
-            return Self.cropToFeaturedCard(bitmap).map { UIImage(cgImage: $0) }
+            return UIImage(cgImage: Self.cropToFeaturedCard(bitmap) ?? bitmap)
         }
         return UIImage(cgImage: bitmap)
     }
