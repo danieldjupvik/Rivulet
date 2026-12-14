@@ -218,32 +218,38 @@ final class FeaturedMediaCell: UICollectionViewCell, PreviewSourceTile {
     }
 
     func applyFocusEntry(heading: UIFocusHeading, inheritedDuration: TimeInterval) {
-        // Calibrated from the projected card's 10–90% growth with UIKit's focus lift active.
-        let multiplier: Double = switch heading {
-        case .left, .right: 3.8
-        case .up, .down: 2.7
-        default: 0
+        guard inheritedDuration > 0 else { return applyFocus(true) }
+        switch heading {
+        case .left, .right:
+            // Offset UIKit's fast initial lift, then finish the extra growth with the card.
+            UIViewPropertyAnimator(duration: inheritedDuration * 1.95,
+                                   controlPoint1: CGPoint(x: 0.33, y: -1.55),
+                                   controlPoint2: CGPoint(x: 0.6, y: 1)) {
+                self.artworkView.transform = Self.focusedArtworkTransform
+            }.startAnimation()
+        case .up, .down:
+            UIView.animate(withDuration: inheritedDuration * 2.7, delay: 0,
+                           options: [.overrideInheritedDuration, .beginFromCurrentState]) {
+                self.artworkView.transform = Self.focusedArtworkTransform
+            }
+        default:
+            return applyFocus(true)
         }
-        applyFocus(true, transformDuration: inheritedDuration * multiplier)
+        applyOverlayFocus(true)
     }
 
     func restoreRestingFocusAppearance() {
         UIView.performWithoutAnimation { applyFocus(false) }
     }
 
-    private func applyFocus(_ focused: Bool, transformDuration: TimeInterval = 0) {
-        let applyTransforms = {
-            self.artworkView.transform = focused ? Self.focusedArtworkTransform : .identity
-            // Cancel the extra artwork scale on the footer while keeping UIKit's native overlay lift.
-            self.footerContent.transform = focused ? Self.focusedFooterTransform : .identity
-        }
-        if transformDuration > 0 {
-            UIView.animate(withDuration: transformDuration, delay: 0,
-                           options: [.overrideInheritedDuration, .beginFromCurrentState],
-                           animations: applyTransforms)
-        } else {
-            applyTransforms()
-        }
+    private func applyFocus(_ focused: Bool) {
+        artworkView.transform = focused ? Self.focusedArtworkTransform : .identity
+        applyOverlayFocus(focused)
+    }
+
+    private func applyOverlayFocus(_ focused: Bool) {
+        // Finish the counter-scale with UIKit's lift so the footer follows the remaining artwork growth.
+        footerContent.transform = focused ? Self.focusedFooterTransform : .identity
         progressInfoBar.setFocused(focused)
         layoutIfNeeded()
         trailingBadges.setFocused(focused)

@@ -1124,7 +1124,7 @@ struct FeaturedShelfTests {
     }
 
     @Test(ExclusiveKeyWindowTrait(), arguments: [UIFocusHeading.left, .right, .up, .down])
-    func directionalFocusEntryKeepsFooterCounterScaleInSync(heading: UIFocusHeading) async throws {
+    func directionalFocusEntryKeepsFooterMovingWithArtwork(heading: UIFocusHeading) async throws {
         let cell = FeaturedMediaCell(frame: CGRect(x: 80, y: 100, width: 600, height: 760))
         let window = try show(cell, in: UIViewController())
         defer { window.restorePreviousWindow() }
@@ -1134,23 +1134,22 @@ struct FeaturedShelfTests {
         try await waitForPlayerCondition { art.layer.presentation()?.affineTransform() == .identity }
 
         let inheritedDuration: TimeInterval = 0.12
+        cell.layer.speed = 0
+        cell.layer.timeOffset = 1
         UIView.animate(withDuration: inheritedDuration) {
             cell.applyFocusEntry(heading: heading, inheritedDuration: inheritedDuration)
         }
-        var transforms: (art: CGAffineTransform, footer: CGAffineTransform)?
+        CATransaction.flush()
+        // Sample just after the native lift, while the artwork is still growing.
+        cell.layer.timeOffset += inheritedDuration * 1.25
         try await waitForPlayerCondition {
-            guard let artLayer = art.layer.presentation(), let footerLayer = footer.layer.presentation() else {
-                return false
-            }
-            let currentArt = artLayer.affineTransform()
-            let progress = (currentArt.a - 1) / (art.transform.a - 1)
-            guard (0.40...0.75).contains(progress) else { return false }
-            transforms = (currentArt, footerLayer.affineTransform())
-            return true
+            (art.layer.presentation()?.affineTransform().a ?? 1) > 1
         }
-        let live = try #require(transforms)
-        #expect(abs(live.art.a * live.footer.a - 1) < 0.003)
-        #expect(abs(live.art.d * live.footer.d - 1) < 0.003)
+        let liveArt = try #require(art.layer.presentation()?.affineTransform())
+        let liveFooter = try #require(footer.layer.presentation()?.affineTransform())
+        #expect(liveArt.a < art.transform.a)
+        #expect(abs(liveFooter.a - footer.transform.a) < 0.001)
+        #expect(abs(liveFooter.d - footer.transform.d) < 0.001)
     }
 
     @Test(ExclusiveKeyWindowTrait(), arguments: [false, true])
