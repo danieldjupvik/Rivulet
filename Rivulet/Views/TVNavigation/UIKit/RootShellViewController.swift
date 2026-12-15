@@ -380,33 +380,27 @@ final class RootShellViewController: UIViewController {
         return false
     }
 
-    static func blocksShelfExit(heading: UIFocusHeading, from view: UIView?, gestureAlreadyMoved: Bool) -> Bool {
-        guard heading.contains(.left), gestureAlreadyMoved, let view else { return false }
-        return sequence(first: view, next: \.superview).contains { $0 is ShelfRowCell }
+    override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
+        allowsFocusMove(from: context.previouslyFocusedItem, to: context.nextFocusedItem,
+                        heading: context.focusHeading, gesture: MenuPressInterceptor.remoteGestures.count)
+            && super.shouldUpdateFocus(in: context)
     }
 
-    override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
-        let gesture = MenuPressInterceptor.remoteGestures.count
+    func allowsFocusMove(from previous: UIFocusItem?, to next: UIFocusItem?,
+                         heading: UIFocusHeading, gesture: Int) -> Bool {
         // The closing swipe can keep moving focus after touch-up. Let it land in
         // content, but require a fresh gesture before moving horizontally again.
         if !sidebar.isExpanded, sidebarExitGesture == gesture,
-           context.focusHeading.contains(.left) || context.focusHeading.contains(.right),
-           isInsideContent(context.previouslyFocusedItem), isInsideContent(context.nextFocusedItem) {
+           heading.contains(.left) || heading.contains(.right),
+           isInsideContent(previous), isInsideContent(next) {
             return false
         }
-        if (context.nextFocusedItem as? UIView) === edgeCatcher {
-            let gestureAlreadyMoved = contentMoveGesture == gesture
-            // A gesture that moved through content must stop at the edge before opening the sidebar.
-            if context.focusHeading.contains(.up),
-               gestureAlreadyMoved || ownsUp(context.previouslyFocusedItem) {
-                return false
-            }
-            if Self.blocksShelfExit(heading: context.focusHeading, from: backingView(of: context.previouslyFocusedItem),
-                                    gestureAlreadyMoved: gestureAlreadyMoved) {
-                return false
-            }
-        }
-        return super.shouldUpdateFocus(in: context)
+        guard (next as? UIView) === edgeCatcher else { return true }
+        let gestureAlreadyMoved = contentMoveGesture == gesture
+        if heading.contains(.up), gestureAlreadyMoved || ownsUp(previous) { return false }
+        guard gestureAlreadyMoved, heading.contains(.left), let source = backingView(of: previous)
+        else { return true }
+        return !sequence(first: source, next: \.superview).contains { $0 is ShelfRowCell }
     }
 
     override func didUpdateFocus(in context: UIFocusUpdateContext,
@@ -430,10 +424,13 @@ final class RootShellViewController: UIViewController {
             updateFocusIfNeeded()
             return
         }
-        if isInsideContent(context.previouslyFocusedItem), isInsideContent(next) {
-            contentMoveGesture = MenuPressInterceptor.remoteGestures.count
-        }
-        if !contentHasHadFocus, isInsideContent(next) {
+        recordContentFocus(from: context.previouslyFocusedItem, to: next, gesture: MenuPressInterceptor.remoteGestures.count)
+    }
+
+    func recordContentFocus(from previous: UIFocusItem?, to next: UIFocusItem, gesture: Int) {
+        guard isInsideContent(next) else { return }
+        if isInsideContent(previous) { contentMoveGesture = gesture }
+        if !contentHasHadFocus {
             contentHasHadFocus = true
             updateChromeVisibility()
         }
