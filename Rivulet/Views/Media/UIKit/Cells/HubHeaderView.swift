@@ -38,14 +38,17 @@ final class HubHeaderView: UICollectionReusableView {
 
     func applyShelfLift(_ target: ShelfHeaderLift.Target?, in collectionView: UICollectionView,
                         with coordinator: UIFocusAnimationCoordinator? = nil) {
-        layoutIfNeeded()
-        let textFrame = superview == nil
-            ? stack.frame.offsetBy(dx: frame.minX, dy: frame.minY)
-            : stack.convert(stack.bounds, to: collectionView)
-        let rise = target?.rise(over: textFrame) ?? 0
+        var rise: CGFloat = 0
+        if let target, target.rise != 0 {
+            layoutIfNeeded()
+            let textFrame = superview == nil
+                ? stack.convert(stack.bounds, to: self).offsetBy(dx: frame.minX, dy: frame.minY)
+                : stack.convert(stack.bounds, to: collectionView)
+            rise = target.rise(over: textFrame)
+        }
         liftRevision += 1
-        let revision = liftRevision
         if let coordinator {
+            let revision = liftRevision
             ShelfHeaderLift.animate(rise, on: stack, with: coordinator) { [weak self] in
                 self?.liftRevision == revision
             }

@@ -49,6 +49,58 @@ struct ShelfRowGeometryTests {
         #expect(inner.contentOffset.x == 600)
     }
 
+    @Test(ExclusiveKeyWindowTrait())
+    func inlineTitleFollowsFocusOutOfAndBackIntoShelf() async throws {
+        final class Page: UIViewController {
+            var target: UIView?
+            override var preferredFocusEnvironments: [UIFocusEnvironment] { [target].compactMap { $0 } }
+        }
+        let page = Page()
+        let row = ShelfRowCell(frame: CGRect(x: 0, y: 100, width: 1920, height: 540))
+        page.view.addSubview(row)
+        row.headerTitle = "Related"
+        row.configure(kind: .poster, realCount: 1, hasSkeleton: false, contentToken: 1, initialOffset: 0,
+                      panelOvershoot: (left: 80, right: 0), captionHeight: MediaRowMetrics.posterCaptionSpace)
+        let title = try #require(row.contentView.subviews.compactMap { $0 as? UILabel }.first)
+        let outside = UIButton(frame: CGRect(x: 160, y: 800, width: 250, height: 100))
+        page.view.addSubview(outside)
+        page.target = outside
+        row.layoutIfNeeded()
+        let window = try TestKeyWindow(rootViewController: page)
+        defer { window.restorePreviousWindow() }
+        window.makeKeyAndVisible()
+        try await waitForPlayerCondition { outside.isFocused }
+        for destination in [row, outside, row] {
+            page.target = destination
+            page.setNeedsFocusUpdate()
+            page.updateFocusIfNeeded()
+            let expectedY = destination === row ? -ShelfRowCell.TileKind.poster.focusRise : 0
+            try await waitForPlayerCondition {
+                let focused = destination === row ? row.focusedItemIndex() == 0 : outside.isFocused
+                return focused && title.transform.ty == expectedY
+            }
+        }
+    }
+
+    @Test func detachedHeaderRechecksOverlapAndResetsWithoutLayout() throws {
+        let collection = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
+        let header = HubHeaderView(frame: CGRect(x: 800, y: 60, width: 900, height: 40))
+        header.configure(title: "Recently Added", style: .swiftUIInfiniteRow)
+        let text = try #require(header.subviews.compactMap { $0 as? UIStackView }.first)
+        let tile = CGRect(x: 800, y: 100, width: 260, height: 400)
+        let target = ShelfHeaderLift.Target(frame: tile, rise: 12)
+        for reset in [nil, ShelfHeaderLift.Target(frame: tile, rise: 0)] {
+            header.applyShelfLift(target, in: collection)
+            #expect(text.transform.ty == -12)
+            header.applyShelfLift(.init(frame: tile, rise: 16), in: collection)
+            #expect(text.transform.ty == -16)
+            header.setNeedsLayout()
+            header.applyShelfLift(reset, in: collection)
+            #expect(text.transform.isIdentity)
+            #expect(header.layer.needsLayout())
+        }
+    }
+
     @Test(arguments: [nil, "old", "new"] as [String?])
     func recyclingShelfClearsOnlyItsOwnHeaderLift(replacementSection: String?) throws {
         let kind = ShelfRowCell.TileKind.poster
