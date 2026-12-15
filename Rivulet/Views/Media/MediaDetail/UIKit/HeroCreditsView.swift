@@ -30,7 +30,6 @@ final class HeroCreditsView: UIStackView {
         for label in [castLabel, directorLabel] {
             label.textAlignment = .natural
             label.lineBreakMode = Self.paragraphStyle.lineBreakMode
-            label.preferredMaxLayoutWidth = Self.preferredWidth
             label.isHidden = true
             addArrangedSubview(label)
         }
@@ -40,14 +39,6 @@ final class HeroCreditsView: UIStackView {
 
     @available(*, unavailable)
     required init(coder: NSCoder) { fatalError() }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let width = bounds.width
-        guard width > 0, castLabel.preferredMaxLayoutWidth != width else { return }
-        castLabel.preferredMaxLayoutWidth = width
-        directorLabel.preferredMaxLayoutWidth = width
-    }
 
     func setCredits(cast: [MediaPerson] = [], directors: [MediaPerson] = []) {
         render(castLabel, prefix: String(localized: "Starring "), names: cast.prefix(3).map(\.name))
