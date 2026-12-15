@@ -9,8 +9,9 @@ Codex loads this file instead of the root AGENTS.md. Before working, also read t
 ## Starting a task
 
 1. Read CLAUDE.md and inspect Git status, the current branch, remotes, worktrees, and stashes before changing anything.
-2. Before writing code for a new change on any branch, ask Daniel “Do you want to contribute this upstream or keep it Lab-only?” Wait for his answer unless he has already stated the intent for this change. A fork branch name alone does not settle that question. Carry the answer forward through follow-up fixes and PR preparation, and choose the branch and base accordingly. Do not start unrelated work from the audit notes below.
-3. For syncs, PR updates, or cleanup, verify current remote branch tips, PR status, and merged history. Local tracking refs and dated notes may be stale. Check for maintainer commits before updating a contribution branch; never overwrite them.
+2. For fork workflow decisions, read the current fork main copy of this file with `git show origin/main:AGENTS.override.md` after refreshing the remote ref. Older feature branches can lack these rules. Carry them into contribution worktrees without copying the file upstream. If offline, note which revision you used.
+3. Use Daniel’s stated intent first, then the matching fork PR’s tracking label or split table. Only if intent is still unknown, ask “Do you want to contribute this upstream or keep it Lab-only?” before writing feature code. Wait for an answer. Branch names and draft status alone do not determine intent.
+4. For syncs, PR updates, or cleanup, verify current remote branch tips, PR status, and merged history. Local tracking refs and dated notes may be stale. Check for maintainer commits before updating a contribution branch; never overwrite them.
 
 ## Apple documentation
 
@@ -46,32 +47,65 @@ For Apple platforms, frameworks, and SDKs, prefer Xcode MCP’s `DocumentationSe
 - For new UI text, add English source strings to the String Catalog. Include Norwegian translations once the project supports Norwegian. Add support for Norwegian and translate other languages in separate localization changes.
 - Validate code changes with builds and relevant tests. Textually clean merges do not prove behavior or signing works. Physical-device verification matters for tvOS focus and remote gestures.
 
+### Branches and merge policy
+
+Check remote URLs and start from the current remote base. Keep existing published names.
+
+| Goal | Base | Branch and destination |
+| --- | --- | --- |
+| Develop and test a change | `origin/main` | `fork/<topic>` → fork main |
+| Submit one independent change | `upstream/main` | `contrib/<topic>` on the fork → upstream main |
+| Bring upstream into Lab | `origin/main` | `sync/upstream-<date>` → fork main |
+| Try several changes together | `origin/main` | Local `preview/<name>` in an isolated worktree, no PR |
+
+- **Lab-only work** follows the normal fork PR process without waiting for upstream.
+- **Upstream-bound work** stays in an open, unmerged fork PR until a verified sync brings it into Lab. A request to try a feature does not authorize merging it.
+- **Submission.** Check upstream’s current guidelines. Discuss UI changes beyond bug fixes first and test on hardware. Port only the relevant changes. For a split, use independent `contrib/<topic>-<part>` branches. Build and test each without relying on sibling changes, Lab test helpers or fork configuration.
+- **Revisions.** Check for maintainer commits first. Refresh an open fork branch only when needed for development, testing or integration. Avoid updating every waiting branch after each sync. Address upstream feedback on the contribution branch. Port fixes between branches only when needed. Never merge fork or preview history into a contribution.
+
 ### Track contributions on fork PRs
 
-Use GitHub labels on `danieldjupvik/Rivulet` only, adapting [OpenEmbedded’s Upstream-Status convention](https://docs.yoctoproject.org/contributor-guide/recipe-style-guide.html). Always specify the fork explicitly for writes. Never create or apply these labels upstream.
+Use the fork PR as the record. No background automation updates it. During authorized branch work, submission, revisions and syncs, update only changed tracking metadata on `danieldjupvik/Rivulet`. Always specify that repository for tracking writes. Preserve unrelated labels and description text. In read-only tasks, report discrepancies only.
 
-| Label | When to use it |
+| Label | Evidence |
 | --- | --- |
-| `upstream: pending` | Daniel intends to contribute the change and it has yet to be submitted. |
-| `upstream: submitted` | The upstream PR is open, including drafts and revision rounds. |
-| `upstream: merged` | Upstream main contains the change, including an equivalent maintainer rewrite. |
-| `upstream: declined` | The maintainer explicitly declined the change. |
-| `lab-only` | Daniel intends to keep the change in Lab, including fork-specific maintenance. |
+| `lab-only` | Daniel chose to keep the change in Lab only. |
+| `upstream: pending` | Intended for upstream, awaiting submission. |
+| `upstream: submitted` | Matching upstream PR open, including drafts and revision rounds. |
+| `upstream: merged` | Verified in upstream main, including maintainer rewrites. Awaiting Lab sync and verification. |
+| `upstream: declined` | Explicit rejection by the maintainer. |
 
-- During branch work, find the fork PR by head branch. Reuse Daniel’s stated intent or the existing tracking label. Ask only when intent is unknown. Skip upstream lookups for Lab-only work and exclude upstream sync PRs from labeling.
-- For new contributions, prefer `contrib/<topic>` matching `fork/<topic>`. For a split, use `contrib/<topic>-<part>`. Keep published names. Verify the upstream PR by head repository, branch and actual change. Check the review outcome and upstream main before resolving a status. Closure alone does not mean rejection, and approval alone does not mean integration.
-- Keep the fork PR current as part of authorized branch work, PR creation, submission and revisions. During upstream syncs, reconcile open fork PRs carrying `upstream: submitted` or `upstream: merged`, even if the original upstream PR was closed without merging. For read-only tasks, report discrepancies without editing GitHub.
-- Use one status per change. Replace stale tracking labels, preserve unrelated labels and leave correct metadata alone. If evidence is ambiguous, flag the uncertainty for Daniel. A label never authorizes publishing, merging or closing a PR.
-- For a single change, the label is enough. For a split PR, keep a small **Upstream status** table in its description with one row per change (change, plain-text contribution branch, status). Apply each distinct status present so partially submitted work stays searchable. Preserve the rest of the description. Never include upstream PR numbers or links.
-- Once a sync covers a change, follow the Lab merge policy below. If only part landed, retain the remaining work and its status. Keep the accepted changes out of any later Lab-only merge.
+- Skip sync PRs. Leave new fork drafts unlabeled until ready for review, unless a contribution has already been submitted. Preserve tracking when returning to draft. When marking ready, apply the verified status. Never apply these labels upstream.
+- For one change, use one label. Replace stale statuses when the evidence changes. For a split, keep an **Upstream status** table in the fork description with **Change**, **Contribution branch** and **Status**. Use plain branch names or a dash if unknown. Apply each distinct outstanding status as a label. Mark verified rows synced and remove their labels unless another row needs them. Omit upstream PR links and numbers.
+- Match the fork PR by head repository and branch. Check upstream for the corresponding contribution branch and actual change. Skip upstream lookups for Lab-only work. Approval alone does not establish integration. A closed PR can have landed through other commits. Verify the behavior on upstream main before deciding. If unclear, flag the discrepancy and ask before changing status.
 
-### When to merge a feature into Lab
+### Early access on Apple TV
 
-For features intended for upstream, develop and test in the fork, then submit from a clean branch based on upstream main. By default, keep the fork PR open and unmerged while upstream reviews the contribution. Features intended only for Lab can go straight through the normal fork PR process.
+Build a single feature from its fork branch when suitable. For a combined build or a feature on current Lab, use a disposable local preview.
 
-- **Accepted.** Sync upstream into Lab and verify the merged behavior, including any maintainer edits. Close the fork PR once the sync covers the intended feature. Keep any differences Daniel still wants in a focused fork PR.
-- **Declined.** If the feature falls outside upstream’s product direction, Daniel can keep it as a Lab-only feature through the original fork PR. Address any technical concerns before merging.
-- **Still waiting.** If Daniel wants to use the feature sooner, he can approve merging the fork PR first. Keep the contribution separate and reconcile any differences during a later sync.
+1. Use the fork PRs Daniel names. For a refresh, reuse the previous selection from the build report when known. Ask once if unclear. Exclude drafts unless requested. Verify heads and omit parts already in Lab.
+2. Reuse a clean, idle preview when its recorded tip, Lab base and selected heads still match. With the same base, add new PRs or merge updated heads if each old head is an ancestor of its replacement and the dependency order still works. Rebuild from current `origin/main` after a base change, removal, partial integration, rewritten history or uncertain provenance. Preserve any local work.
+3. Apply dependencies first, then use PR number order. Check the combined result. Resolve integration issues locally and ask about conflicting behavior before dropping any part.
+4. For recurring conflicts, Git can remember a reviewed resolution. If Daniel opts in, set `git config --local rerere.autoUpdate false` and `git config --local rerere.enabled true` once per clone before merging. This affects all linked worktrees. Review any replayed edits before staging. Resolve new conflicts manually and run `git rerere` after review to record the result.
+5. Build with Lab signing and run focused tests serially. List the preview tip, base SHA, fork PR numbers and head SHAs, resolutions and remaining checks in the build report. Install only when requested. Installing a preview with Lab’s bundle ID replaces the installed Lab app. Reinstall a build of Lab main to switch back.
+6. Keep lasting fixes on the owning branch. Never push a preview, use it as a development base, merge it back or change labels because of a preview.
+
+### Upstream sync and reconciliation
+
+Before syncing, check outstanding tracking labels across **open and merged** fork PRs and Daniel’s open contributions and those resolved since the last sync. Match these contributions to earlier Lab merges even when those PRs have no labels. Compare actual changes on both sides of overlapping files. Resolve conflicts on the sync branch and preserve Lab identity and intentional Lab-only behavior.
+
+- **Still waiting.** Keep unaccepted work out of Lab main. Offer a preview. Merge early only if Daniel explicitly requests it after understanding the sync cost. Retain tracking on that merged fork PR until reconciled. Preserve early Lab changes during intervening syncs.
+- **Integrated upstream.** Use the upstream implementation, verify maintainer edits and test the combined result. After the sync lands and Lab main covers the full change, close the redundant fork PR without merging it. For an earlier Lab merge, remove obsolete tracking after verification. Isolate any desired differences in a focused Lab PR.
+- **Mixed outcomes.** Reconcile each part independently. Keep unresolved rows tracked. Before merging any remainder into Lab, isolate it on current Lab main so the combined PR cannot overwrite accepted changes.
+- **Declined or withdrawn.** Ask whether to drop, revise or keep in Lab. Address technical objections before retention. Apply `lab-only` if Daniel chooses retention.
+
+Before proposing each sync, verify the upstream commit being integrated is an ancestor of the sync tip. Run `git diff --stat <upstream-sha> HEAD` on the completed sync branch and review the actual hunks, including shared files. Report these groups separately.
+
+- **Intentional Lab differences** include identity, signing, entitlements, Dolby support, fork features such as badges, their integration and tests, tooling, agent guidance and research documents. Preserve them.
+- **Temporary exceptions** are contributions already merged into Lab and still awaiting an upstream outcome. Identify the owning fork PR and what will resolve each exception.
+- **Unexplained differences** include superseded code, orphaned tests and obsolete strings. Verify usage and history. Flag unrelated cleanup for a separate Lab PR.
+
+Report unresolved decisions. Obtain explicit authorization before closing or merging PRs.
 
 ## Preparing upstream contributions
 
@@ -97,11 +131,11 @@ Apply upstream's technical and product-fit review standards before calling a cha
 
 Former upstream contribution branches: episode-selection-fix, hero-navigation-improvements, sidebar-improvements. The maintainer integrated all three through new commits and closed their PRs on November 6. Their former merge conflicts no longer need resolution. Verify integration before cleaning up these branches; do not reopen or update the closed PRs automatically.
 
-Existing fork PR branches: feat/episode-poster-effects, fix/episode-detail-navigation, fix/metadata-badge-styling.
+Historical fork branches included feat/episode-poster-effects, fix/episode-detail-navigation and fix/metadata-badge-styling. Check live PRs for current work.
 
 Parked experiments: feat/detail-motion and fix/scroll-animation-improvements. Do not resume or merge these without a request. The detail-motion WIP commit records unresolved season-row, focus/divider, and movie-animation issues.
 
-For new branches, prefer contrib/ for upstream contributions, fork/ for fork-specific work, experiment/ for parked investigations, and sync/ for upstream integration. Do not rename existing published branches solely to enforce this convention.
+Use `experiment/` for new parked investigations. Follow the current branch and merge policy above for active work.
 
 ## Audit context (2026-11-06; recheck before acting)
 
