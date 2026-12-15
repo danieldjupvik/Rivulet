@@ -46,6 +46,25 @@ For Apple platforms, frameworks, and SDKs, prefer Xcode MCP’s `DocumentationSe
 - For new UI text, add English source strings to the String Catalog. Include Norwegian translations once the project supports Norwegian. Add support for Norwegian and translate other languages in separate localization changes.
 - Validate code changes with builds and relevant tests. Textually clean merges do not prove behavior or signing works. Physical-device verification matters for tvOS focus and remote gestures.
 
+### Track contributions on fork PRs
+
+Use GitHub labels on `danieldjupvik/Rivulet` only, adapting [OpenEmbedded’s Upstream-Status convention](https://docs.yoctoproject.org/contributor-guide/recipe-style-guide.html). Always specify the fork explicitly for writes. Never create or apply these labels upstream.
+
+| Label | When to use it |
+| --- | --- |
+| `upstream: pending` | Daniel intends to contribute the change and it has yet to be submitted. |
+| `upstream: submitted` | The upstream PR is open, including drafts and revision rounds. |
+| `upstream: merged` | Upstream main contains the change, including an equivalent maintainer rewrite. |
+| `upstream: declined` | The maintainer explicitly declined the change. |
+| `lab-only` | Daniel intends to keep the change in Lab, including fork-specific maintenance. |
+
+- During branch work, find the fork PR by head branch. Reuse Daniel’s stated intent or the existing tracking label. Ask only when intent is unknown. Skip upstream lookups for Lab-only work and exclude upstream sync PRs from labeling.
+- For new contributions, prefer `contrib/<topic>` matching `fork/<topic>`. For a split, use `contrib/<topic>-<part>`. Keep published names. Verify the upstream PR by head repository, branch and actual change. Check the review outcome and upstream main before resolving a status. Closure alone does not mean rejection, and approval alone does not mean integration.
+- Keep the fork PR current as part of authorized branch work, PR creation, submission and revisions. During upstream syncs, reconcile open fork PRs carrying `upstream: submitted` or `upstream: merged`, even if the original upstream PR was closed without merging. For read-only tasks, report discrepancies without editing GitHub.
+- Use one status per change. Replace stale tracking labels, preserve unrelated labels and leave correct metadata alone. If evidence is ambiguous, flag the uncertainty for Daniel. A label never authorizes publishing, merging or closing a PR.
+- For a single change, the label is enough. For a split PR, keep a small **Upstream status** table in its description with one row per change (change, plain-text contribution branch, status). Apply each distinct status present so partially submitted work stays searchable. Preserve the rest of the description. Never include upstream PR numbers or links.
+- Once a sync covers a change, follow the Lab merge policy below. If only part landed, retain the remaining work and its status. Keep the accepted changes out of any later Lab-only merge.
+
 ### When to merge a feature into Lab
 
 For features intended for upstream, develop and test in the fork, then submit from a clean branch based on upstream main. By default, keep the fork PR open and unmerged while upstream reviews the contribution. Features intended only for Lab can go straight through the normal fork PR process.
