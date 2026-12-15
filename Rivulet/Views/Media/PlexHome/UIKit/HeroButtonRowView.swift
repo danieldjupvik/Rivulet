@@ -73,19 +73,32 @@ final class HeroButtonRowView: UIView {
         }
     }
 
+    var movieResume: MovieResumeDisplay? {
+        didSet {
+            if primaryAction == .play { renderPlayPill() }
+        }
+    }
+
     private func renderPrimaryAction() {
         switch primaryAction {
         case .play:
-            playButton.title = String(localized: "Play")
             playButton.iconImage = UIImage(systemName: "play.fill")
-            playButton.accessibilityLabel = String(localized: "Play")
+            renderPlayPill()
             watchlistButton.isHidden = false
         case .watchlist:
+            playButton.setResumeProgress(nil)
             playButton.title = String(localized: "Watchlist")
             playButton.iconImage = UIImage(systemName: isOnWatchlist ? "bookmark.fill" : "bookmark")
             playButton.accessibilityLabel = String(localized: "Toggle Watchlist")
             watchlistButton.isHidden = true
         }
+    }
+
+    private func renderPlayPill() {
+        let action = movieResume == nil ? String(localized: "Play") : String(localized: "Resume")
+        playButton.setResumeProgress(movieResume)
+        playButton.title = movieResume?.timeLeft ?? action
+        playButton.accessibilityLabel = action
     }
 
     // MARK: - Callbacks
@@ -363,6 +376,7 @@ final class HeroPillButton: UIControl {
     private let strokeLayer = CAShapeLayer()
     private let contentStack = UIStackView()
     private let iconView = UIImageView()
+    private let progressTrack = PlaybackPillProgressView(roundedFill: true)
     private let titleLabel = UILabel()
 
     private let cornerRadius: CGFloat = 33  // height/2 (height=66)
@@ -406,6 +420,8 @@ final class HeroPillButton: UIControl {
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         contentStack.isUserInteractionEnabled = false
         contentStack.addArrangedSubview(iconView)
+        progressTrack.isHidden = true
+        contentStack.addArrangedSubview(progressTrack)
         contentStack.addArrangedSubview(titleLabel)
         addSubview(contentStack)
 
@@ -439,6 +455,11 @@ final class HeroPillButton: UIControl {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func setResumeProgress(_ resume: MovieResumeDisplay?) {
+        progressTrack.setProgress(resume?.fraction)
+        accessibilityValue = resume?.accessibilityValue
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -475,6 +496,8 @@ final class HeroPillButton: UIControl {
             self.strokeLayer.opacity = focused ? 0 : 1
             self.titleLabel.textColor = focused ? .black : .white
             self.iconView.tintColor = focused ? .black : .white
+            self.progressTrack.backgroundColor = (focused ? UIColor.black : .white).withAlphaComponent(0.5)
+            self.progressTrack.fill.backgroundColor = focused ? .black : .white
         }
     }
 
