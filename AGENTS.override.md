@@ -84,9 +84,11 @@ Use the fork PR as the record. No background automation updates it. During autho
 Build a single feature from its fork branch when suitable. For a combined build or a feature on current Lab, use a disposable local preview.
 
 1. Use the fork PRs Daniel names. For a refresh, reuse the previous selection from the build report when known. Ask once if unclear. Exclude drafts unless requested. Verify heads and omit parts already in Lab.
-2. Start fresh from `origin/main`. Check the selected changes together, even if each PR merges cleanly alone. Apply dependencies first, then use PR number order. Keep integration fixes local. Ask about conflicting behavior instead of silently dropping a change.
-3. Build with Lab signing and run focused tests serially. List the base SHA, fork PR numbers and head SHAs, resolutions and remaining checks in the build report. Install only when requested. Installing a preview with Lab’s bundle ID replaces the installed Lab app. Reinstall a build of Lab main to switch back.
-4. Keep lasting fixes on the owning branch. Never push a preview, use it as a development base, merge it back or change labels because of a preview.
+2. Reuse a clean, idle preview when its recorded tip, Lab base and selected heads still match. With the same base, add new PRs or merge updated heads if each old head is an ancestor of its replacement and the dependency order still works. Rebuild from current `origin/main` after a base change, removal, partial integration, rewritten history or uncertain provenance. Preserve any local work.
+3. Apply dependencies first, then use PR number order. Check the combined result. Resolve integration issues locally and ask about conflicting behavior before dropping any part.
+4. For recurring conflicts, Git can remember a reviewed resolution. If Daniel opts in, set `git config --local rerere.autoUpdate false` and `git config --local rerere.enabled true` once per clone before merging. This affects all linked worktrees. Review any replayed edits before staging. Resolve new conflicts manually and run `git rerere` after review to record the result.
+5. Build with Lab signing and run focused tests serially. List the preview tip, base SHA, fork PR numbers and head SHAs, resolutions and remaining checks in the build report. Install only when requested. Installing a preview with Lab’s bundle ID replaces the installed Lab app. Reinstall a build of Lab main to switch back.
+6. Keep lasting fixes on the owning branch. Never push a preview, use it as a development base, merge it back or change labels because of a preview.
 
 ### Upstream sync and reconciliation
 
@@ -96,6 +98,12 @@ Before syncing, check outstanding tracking labels across **open and merged** for
 - **Integrated upstream.** Use the upstream implementation, verify maintainer edits and test the combined result. After the sync lands and Lab main covers the full change, close the redundant fork PR without merging it. For an earlier Lab merge, remove obsolete tracking after verification. Isolate any desired differences in a focused Lab PR.
 - **Mixed outcomes.** Reconcile each part independently. Keep unresolved rows tracked. Before merging any remainder into Lab, isolate it on current Lab main so the combined PR cannot overwrite accepted changes.
 - **Declined or withdrawn.** Ask whether to drop, revise or keep in Lab. Address technical objections before retention. Apply `lab-only` if Daniel chooses retention.
+
+Before proposing each sync, verify the upstream commit being integrated is an ancestor of the sync tip. Run `git diff --stat <upstream-sha> HEAD` on the completed sync branch and review the actual hunks, including shared files. Report these groups separately.
+
+- **Intentional Lab differences** include identity, signing, entitlements, Dolby support, fork features such as badges, their integration and tests, tooling, agent guidance and research documents. Preserve them.
+- **Temporary exceptions** are contributions already merged into Lab and still awaiting an upstream outcome. Identify the owning fork PR and what will resolve each exception.
+- **Unexplained differences** include superseded code, orphaned tests and obsolete strings. Verify usage and history. Flag unrelated cleanup for a separate Lab PR.
 
 Report unresolved decisions. Obtain explicit authorization before closing or merging PRs.
 
