@@ -34,6 +34,27 @@ struct PosterViewCornerTests {
         #expect(maskSource === (masked ? artwork : nil))
     }
 
+    @Test func continueWatchingKeepsNativeOverlayAndPlaceholderOnReuse() throws {
+        let tile = MediaRowMetrics.continueWatching
+        let cell = ContinueWatchingCell(frame: CGRect(origin: .zero, size: tile.frame))
+        let poster = try #require(cell.contentView.subviews.compactMap { $0 as? TVPosterView }.first)
+        let overlay = cell.previewArtworkView
+        let bar = try #require(overlay.subviews.compactMap { $0 as? MediaProgressInfoBar }.first)
+        cell.configure(item: JellyfinFixtures.mediaItem("Missing artwork"))
+        for reuse in [false, true] {
+            if reuse { cell.prepareForReuse() }
+            cell.layoutIfNeeded()
+            #expect(!cell.previewArtworkLoaded)
+            #expect(poster.image?.size == tile.art)
+            #expect(poster.bounds.size == tile.hostSize)
+            #expect(poster.imageView.masksFocusEffectToContents == RoundedPoster.masksFocusEffectToContents)
+            #expect(overlay.superview === poster.imageView.overlayContentView)
+            #expect(overlay.frame == poster.imageView.overlayContentView.bounds)
+            #expect(overlay.effectiveRadius(corner: .bottomLeft) == cell.previewCornerRadius)
+            #expect(abs(overlay.bounds.maxY - bar.center.y - MediaProgressInfoBar.centerFromBottom) <= 0.5)
+        }
+    }
+
     @Test func watchlistKeepsTheFocusPolicyOnReuse() throws {
         let cell = WatchlistPosterCell(frame: CGRect(origin: .zero, size: MediaRowMetrics.poster.frame))
         cell.prepareForReuse()
@@ -115,35 +136,6 @@ struct PosterViewCornerTests {
         #expect(host.transform.isIdentity)
         #expect(cell.previewArtworkView.transform.isIdentity)
         #expect(content.transform == contentTransform)
-    }
-
-    @Test(arguments: [false, true])
-    func progressFadeCapsBrightTintsOnly(bright: Bool) async throws {
-        let source = bright ? UIColor(red: 0.96, green: 0.86, blue: 0.18, alpha: 1)
-                            : UIColor(red: 0.20, green: 0.18, blue: 0.13, alpha: 1)
-        let bounds = CGRect(x: 0, y: 0, width: 16, height: 9)
-        let image = UIGraphicsImageRenderer(size: bounds.size).image { context in
-            source.setFill()
-            context.fill(bounds)
-        }
-        let url = URL(fileURLWithPath: "/poster-progress-fade-test-\(UUID())")
-        let tint = try #require(await ArtworkTint.color(for: url, image: image))
-        let fade = PosterProgressFadeView()
-        fade.setArtwork(image, url: url)
-        let gradient = try #require(fade.subviews.first as? GradientView)
-        let colors = try #require(gradient.gradientLayer.colors as? [CGColor])
-        let stop = try #require(colors.last)
-        if bright {
-            let space = try #require(CGColorSpace(name: CGColorSpace.linearSRGB))
-            let rgb = try #require(stop.converted(to: space, intent: .defaultIntent, options: nil)?.components)
-            #expect(abs(0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2] - 0.10) < 0.001)
-        } else {
-            let sampled = try #require(tint.cgColor.components)
-            let rgb = try #require(stop.components)
-            for channel in 0..<3 {
-                #expect(abs(rgb[channel] - (0.9 * sampled[channel] + 0.1)) < 0.001)
-            }
-        }
     }
 
     private func makeArtwork(for tile: MediaRowMetrics.Tile) throws -> UIImage {

@@ -737,7 +737,7 @@ final class PosterProgressFadeView: UIView {
     private static let maxTintLuminance: CGFloat = 0.10
     private let tinted = GradientView(frame: .zero)
     private var artworkURL: URL?
-    private var tintTask: Task<Void, Never>?
+    private(set) var tintTask: Task<Void, Never>?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -751,10 +751,8 @@ final class PosterProgressFadeView: UIView {
         darkening.gradientLayer.colors = [CGFloat(0), 0.05, 0.12, 0.12].map {
             UIColor(white: 40 / 255, alpha: $0).cgColor
         }
-        tinted.gradientLayer.locations = [0, 0.14, 0.34, 0.54, 0.72, 1]
+        tinted.gradientLayer.locations = [0, 0.14, 0.34, 0.54, 0.60, 1]
         for gradient in [tinted, darkening] {
-            gradient.gradientLayer.startPoint = CGPoint(x: 0.5, y: 0)
-            gradient.gradientLayer.endPoint = CGPoint(x: 0.5, y: 1)
             gradient.frame = bounds
             gradient.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             addSubview(gradient)
@@ -764,7 +762,8 @@ final class PosterProgressFadeView: UIView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func setArtwork(_ image: UIImage?, url: URL?) {
+    func setArtwork(_ image: UIImage?, url: URL?,
+                    loadTint: @escaping @MainActor (URL, UIImage) async -> UIColor? = ArtworkTint.color(for:image:)) {
         guard artworkURL != url else { return }
         tintTask?.cancel()
         tintTask = nil
@@ -773,7 +772,8 @@ final class PosterProgressFadeView: UIView {
         applyTint(cached)
         guard cached == nil, let url, let image else { return }
         tintTask = Task { [weak self] in
-            let tint = await ArtworkTint.color(for: url, image: image)
+            guard !Task.isCancelled else { return }
+            let tint = await loadTint(url, image)
             guard !Task.isCancelled, let self else { return }
             self.applyTint(tint)
             self.tintTask = nil
