@@ -736,7 +736,8 @@ class PlayerContainerViewController: UIViewController {
             .combineLatest(vm.$currentSubtitleTrackId)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] silent, shown in
-                self?.captionOverlay?.isHidden = silent != nil && shown != UniversalPlayerViewModel.generatedSubtitleId
+                self?.captionOverlay?.suppressesPlaybackCaptions =
+                    silent != nil && shown != UniversalPlayerViewModel.generatedSubtitleId
             }
             .store(in: &cancellables)
 
@@ -926,6 +927,7 @@ class PlayerContainerViewController: UIViewController {
             let list = CardTrackListView.subtitleMenu(
                     tracks: vm.subtitleMenuTracks,
                     selectedTrackId: vm.chosenSubtitleTrackId, onTrackId: vm.subtitleOnTrackId,
+                    captionOverlay: self.captionOverlay,
                     preferredLanguages: Locale.preferredLanguages,
                     actions: [searchAction].compactMap { $0 },
                     steppers: [

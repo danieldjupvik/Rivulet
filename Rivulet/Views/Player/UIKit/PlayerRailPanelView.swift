@@ -455,6 +455,7 @@ final class PlayerRailPanelView: UIView {
     func dismissPanel(hidingControls: Bool = false) {
         guard !didDismiss else { return }
         didDismiss = true
+        (content as? CardTrackListView)?.endCaptionStylePreview()
         (content as? PlayerInfoCardView)?.cancelMetadataLoads()
         sourceButton?.showsMenu = false
         isUserInteractionEnabled = false
