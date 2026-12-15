@@ -34,6 +34,27 @@ struct PosterViewCornerTests {
         #expect(maskSource === (masked ? artwork : nil))
     }
 
+    @Test func continueWatchingKeepsNativeOverlayAndPlaceholderOnReuse() throws {
+        let tile = MediaRowMetrics.continueWatching
+        let cell = ContinueWatchingCell(frame: CGRect(origin: .zero, size: tile.frame))
+        let poster = try #require(cell.contentView.subviews.compactMap { $0 as? TVPosterView }.first)
+        let overlay = cell.previewArtworkView
+        let bar = try #require(overlay.subviews.compactMap { $0 as? MediaProgressInfoBar }.first)
+        cell.configure(item: JellyfinFixtures.mediaItem("Missing artwork"))
+        for reuse in [false, true] {
+            if reuse { cell.prepareForReuse() }
+            cell.layoutIfNeeded()
+            #expect(!cell.previewArtworkLoaded)
+            #expect(poster.image?.size == tile.art)
+            #expect(poster.bounds.size == tile.hostSize)
+            #expect(poster.imageView.masksFocusEffectToContents == RoundedPoster.masksFocusEffectToContents)
+            #expect(overlay.superview === poster.imageView.overlayContentView)
+            #expect(overlay.frame == poster.imageView.overlayContentView.bounds)
+            #expect(overlay.effectiveRadius(corner: .bottomLeft) == cell.previewCornerRadius)
+            #expect(abs(overlay.bounds.maxY - bar.center.y - MediaProgressInfoBar.centerFromBottom) <= 0.5)
+        }
+    }
+
     @Test func watchlistKeepsTheFocusPolicyOnReuse() throws {
         let cell = WatchlistPosterCell(frame: CGRect(origin: .zero, size: MediaRowMetrics.poster.frame))
         cell.prepareForReuse()
@@ -85,8 +106,19 @@ struct PosterViewCornerTests {
         }
     }
 
-    @Test func unfocusCleanupResetsHostsWithoutWalkingOverlayEffects() throws {
-        let cell = PosterCell(frame: CGRect(origin: .zero, size: MediaRowMetrics.poster.frame))
+    @Test(arguments: [false, true])
+    func unfocusCleanupResetsHostsWithoutWalkingOverlayEffects(isContinueWatching: Bool) throws {
+        let cell: any PreviewSourceTile
+        let resetFocus: @MainActor () -> Void
+        if isContinueWatching {
+            let card = ContinueWatchingCell(frame: CGRect(origin: .zero, size: MediaRowMetrics.continueWatching.frame))
+            cell = card
+            resetFocus = card.resetStaleFocusAppearance
+        } else {
+            let card = PosterCell(frame: CGRect(origin: .zero, size: MediaRowMetrics.poster.frame))
+            cell = card
+            resetFocus = card.resetStaleFocusAppearance
+        }
         let poster = try #require(cell.contentView.subviews.compactMap { $0 as? TVPosterView }.first)
         let host = poster.imageView.overlayContentView
         let content = UIView()
@@ -98,7 +130,7 @@ struct PosterViewCornerTests {
         content.transform = contentTransform
         poster.transform = CGAffineTransform(scaleX: 1.1, y: 1.1)
 
-        cell.resetStaleFocusAppearance()
+        resetFocus()
 
         #expect(poster.transform.isIdentity)
         #expect(host.transform.isIdentity)

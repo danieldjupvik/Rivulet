@@ -27,7 +27,7 @@ final class YearInReviewCardCell: UICollectionViewCell {
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
 
-    // Matches ContinueWatchingCell: TVCardView resets its platter to the system radius on focus.
+    // TVCardView resets its platter to the system radius on focus.
     private let cornerRadius: CGFloat = {
         if #available(tvOS 27, *) { return 20 }
         return 12

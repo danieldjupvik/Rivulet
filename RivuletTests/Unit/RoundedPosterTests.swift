@@ -20,6 +20,23 @@ final class RoundedPosterTests: XCTestCase {
         return pixel
     }
 
+    func test_continueWatchingCutsCornersIntoTheCompositedCard() async throws {
+        let size = MediaRowMetrics.continueWatching.art
+        let source = UIGraphicsImageRenderer(size: size).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        let still = try XCTUnwrap(source.cgImage)
+        let card = await ContinueWatchingCardCompositor.offPool {
+            ContinueWatchingCardCompositor.renderPosterCard(still: still, geometry: .init(cardWidth: size.width), scale: 1)
+        }
+        let image = UIImage(cgImage: try XCTUnwrap(card))
+        XCTAssertEqual(image.size, size)
+        XCTAssertEqual(pixel(image, x: 4, y: 4)[3], 0)
+        XCTAssertEqual(pixel(image, x: Int(size.width) - 5, y: Int(size.height) - 5)[3], 0)
+        XCTAssertEqual(pixel(image, x: 40, y: 0)[3], 255)
+    }
+
     /// #581, #818: the image carries the Apple TV app's 20 pt corner, because TVPosterView
     /// ignores a corner set on its image view and clips to the system's (~6 pt on tvOS 26).
     func test_render_fillsHostSizeWithClearCorners() {

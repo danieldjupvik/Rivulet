@@ -7,6 +7,13 @@ import UIKit
 
 @MainActor
 struct ShelfRowGeometryTests {
+    @Test func continueWatchingHeaderLiftMatchesThePoster() {
+        let tile = MediaRowMetrics.continueWatching
+        let kind = ShelfRowCell.TileKind.continueWatching
+        #expect(kind.tileHeight == tile.hostSize.height)
+        #expect(kind.focusRise == 14.5)
+    }
+
     @Test(arguments: [false, true], [false, true])
     func preparesViewportWithoutLateWidthRepair(initiallySized: Bool, hasHeader: Bool) throws {
         let height = MediaRowMetrics.posterHeight + MediaRowMetrics.focusGrowthPadding

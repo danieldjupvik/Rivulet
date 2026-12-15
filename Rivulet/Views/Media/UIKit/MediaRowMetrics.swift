@@ -98,8 +98,11 @@ enum MediaRowMetrics {
     /// Continue Watching card: a 16:9 still over a 48pt band (Apple's Up Next).
     static let continueWatching: Tile = {
         let width = gridWidth(columns: cwFullCount)
-        // Apple grows it 40 x 29; TVCardView's fixed 40 x 40 stays, since trimming it would squash the art.
-        return Tile(art: CGSize(width: width, height: (width * 9 / 16 + 48).rounded()), lockup: .card)
+        let art = CGSize(width: width, height: (width * 9 / 16 + 48).rounded())
+        var tile = Tile(art: art)
+        let host = tile.hostSize
+        tile.growth = CGSize(width: host.width - art.width, height: host.height - art.height)
+        return tile
     }()
     static let cwWidth = continueWatching.frame.width
     static let cwHeight = continueWatching.frame.height

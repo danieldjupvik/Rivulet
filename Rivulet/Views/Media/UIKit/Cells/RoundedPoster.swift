@@ -91,6 +91,12 @@ nonisolated enum RoundedPoster {
             self.scale = scale
         }
 
+        init(restingSize: CGSize, scale: CGFloat) {
+            size = restingSize
+            radius = RoundedPoster.cornerRadius
+            self.scale = scale
+        }
+
         fileprivate func key(_ url: URL) -> NSString {
             "\(Int(size.width * scale))x\(Int(size.height * scale))#\(url.absoluteString)" as NSString
         }
